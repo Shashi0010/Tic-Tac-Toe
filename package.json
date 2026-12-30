@@ -4,5 +4,14 @@
   "workspaces": [
     "apps/*",
     "packages/*"
-  ]
+  ],
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "prettier": "^3.10.3"
+  },
+  "scripts": {
+    "build": "npm run build -w apps/server && npm run build -w apps/web",
+    "test": "npm run build -w apps/server && node --test tests/*.test.cjs",
+    "test:e2e": "playwright test"
+  }
 }

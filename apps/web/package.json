@@ -7,9 +7,13 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "prebuild": "npm run build -w @tic-tac-toe/shared",
+    "predev": "npm run build -w @tic-tac-toe/shared"
   },
   "dependencies": {
+    "@fontsource-variable/fredoka": "^6.0.1",
+    "@fontsource-variable/nunito": "^6.0.2",
     "@tailwindcss/vite": "^4.2.4",
     "@tic-tac-toe/shared": "file:../../packages/shared",
     "lucide-react": "^1.8.0",

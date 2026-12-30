@@ -1,189 +1,87 @@
-import { GameState, Player, PlayerSymbol, GameStatus, BoardCell, Winner } from '@tic-tac-toe/shared';
+import { randomInt, randomUUID } from 'node:crypto'
+import type { Action, Mark, Room } from '@tic-tac-toe/shared'
 
-export class RoomManager {
-  private rooms: Map<string, GameState> = new Map();
-  private playersBySocketId: Map<string, Player> = new Map();
-
-  public getPlayerBySocketId(socketId: string): Player | undefined {
-    return this.playersBySocketId.get(socketId);
+export const grace = Number(process.env.GRACE_MS) || 600000
+export const empty = Number(process.env.EMPTY_MS) || 1800000
+export type Match = {
+  room: Room
+  tokens: Partial<Record<Mark, string>>
+  sockets: Partial<Record<Mark, string>>
+}
+export function newCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  return Array.from({ length: 6 }, () => chars[randomInt(chars.length)]).join(
+    '',
+  )
+}
+export function create(code: string): Match {
+  return {
+    room: {
+      code,
+      phase: 'waiting',
+      players: [],
+      board: Array(9).fill(null),
+      round: 0,
+      revision: 0,
+      turn: 'X',
+      result: null,
+      line: [],
+      scores: { X: 0, O: 0, draw: 0 },
+      expiresAt: null,
+    },
+    tokens: {},
+    sockets: {},
   }
-
-  public registerPlayer(socketId: string, name: string, symbol: PlayerSymbol): Player {
-    const existing = this.playersBySocketId.get(socketId);
-    if (existing) {
-      return existing;
-    }
-    const player: Player = {
-      id: crypto.randomUUID(),
-      name,
-      symbol,
-    };
-    this.playersBySocketId.set(socketId, player);
-    return player;
+}
+export function presence(m: Match) {
+  const { room } = m
+  for (const p of room.players) p.online = !!m.sockets[p.mark]
+  const count = room.players.filter((p) => p.online).length
+  room.phase =
+    count < room.players.length ? 'paused' : count === 2 ? 'active' : 'waiting'
+  room.expiresAt =
+    room.phase === 'paused' ? Date.now() + (count ? grace : empty) : null
+}
+export function seat(m: Match, mark: Mark, name: string) {
+  m.room.players.push({ name, mark, online: true })
+  m.tokens[mark] = randomUUID()
+  if (mark === 'O') m.room.round = 1
+}
+const lines = [
+  [0, 1, 2],
+  [3, 4, 5],
+  [6, 7, 8],
+  [0, 3, 6],
+  [1, 4, 7],
+  [2, 5, 8],
+  [0, 4, 8],
+  [2, 4, 6],
+]
+export function play(
+  room: Room,
+  who: Mark,
+  action: Extract<Action, { type: 'move' | 'rematch' }>,
+): string | undefined {
+  if (room.phase !== 'active') return 'Waiting for your opponent to connect.'
+  if (action.round !== room.round) return 'A new round has already started.'
+  if (action.type === 'rematch') {
+    if (!room.result) return 'Finish the current round first.'
+    room.board.fill(null)
+    room.result = null
+    room.line = []
+    room.round++
+    room.turn = 'X'
+    return
   }
-
-  public unregisterPlayer(socketId: string): void {
-    this.playersBySocketId.delete(socketId);
-    for (const [roomId, room] of this.rooms.entries()) {
-      const playerIndex = room.players.findIndex(p => p?.id === socketId);
-      if (playerIndex !== -1) {
-        const updatedPlayers = [...room.players] as any;
-        updatedPlayers[playerIndex] = null;
-        if (!updatedPlayers[0] && !updatedPlayers[1]) {
-          this.rooms.delete(roomId);
-        } else {
-          const updatedRoom: any = { ...room, players: updatedPlayers };
-          this.rooms.set(roomId, updatedRoom);
-        }
-      }
-    }
-  }
-
-  public joinOrCreateRoom(roomId: string, playerName: string, playerSymbol: PlayerSymbol, socketId: string): { player: Player, gameState: GameState } {
-    let existingState = this.rooms.get(roomId);
-    const player = this.registerPlayer(socketId, playerName, playerSymbol);
-
-    if (existingState) {
-      const isAlreadyInRoom = existingState.players.some(p => p && p.id === player.id);
-      if (isAlreadyInRoom) {
-        return { player, gameState: existingState };
-      }
-
-      if (existingState.status !== 'LOBBY') {
-        throw new Error("Room is already in progress");
-      }
-    }
-
-    if (!existingState) {
-      const newState: any = {
-        roomId,
-        players: [player, null],
-        board: [null, null, null, null, null, null, null, null, null],
-        currentTurnPlayerId: player.id,
-        winner: null,
-        status: 'LOBBY',
-        lastMoveAt: Date.now(),
-        scores: { [player.id]: 0 },
-      };
-      this.rooms.set(roomId, newState);
-      return { player, gameState: newState };
-    } else {
-      const updatedPlayers = [existingState.players[0], player];
-      const updatedScores = { ...existingState.scores };
-      if (!(player.id in updatedScores)) {
-        updatedScores[player.id] = 0;
-      }
-      const newState: any = {
-        ...existingState,
-        players: updatedPlayers,
-        status: 'PLAYING',
-        lastMoveAt: Date.now(),
-        scores: updatedScores,
-      };
-      this.rooms.set(roomId, newState);
-      return { player, gameState: newState };
-    }
-  }
-
-  public submitMove(payload: { roomId: string, playerId: string, cellIndex: number }): { success: true, newState: GameState } | { success: false, error: string } {
-    const gameState = this.rooms.get(payload.roomId);
-    if (!gameState) {
-      return { success: false, error: "Room not found" };
-    }
-
-    if (gameState.status !== 'PLAYING') {
-      return { success: false, error: "Game is not in playing state" };
-    }
-
-    if (payload.playerId !== gameState.currentTurnPlayerId) {
-      return { success: false, error: "Not your turn" };
-    }
-
-    if (payload.cellIndex < 0 || payload.cellIndex > 8) {
-      return { success: false, error: "Invalid cell index" };
-    }
-
-    if (gameState.board[payload.cellIndex] !== null) {
-      return { success: false, error: "Cell already occupied" };
-    }
-
-    const newBoard = [...gameState.board] as (PlayerSymbol | null)[];
-    const currentPlayer = gameState.players.find(p => p?.id === payload.playerId);
-    if (!currentPlayer) {
-        return { success: false, error: "Player not found in game" };
-    }
-    newBoard[payload.cellIndex] = currentPlayer.symbol;
-
-    const winnerSymbol = this.calculateWinner(newBoard);
-    const status = winnerSymbol ? 'FINISHED' : 'PLAYING';
-    let updatedScores = { ...gameState.scores };
-
-    if (status === 'FINISHED' && typeof winnerSymbol === 'string') {
-      const winnerPlayer = gameState.players.find(p => p?.symbol === winnerSymbol);
-      if (winnerPlayer) {
-        updatedScores[winnerPlayer.id] = (updatedScores[winnerPlayer.id] || 0) + 1;
-      }
-    }
-
-    let nextPlayerId: string | null = gameState.currentTurnPlayerId;
-    if (status === 'PLAYING') {
-        const players = gameState.players;
-        const currentIndex = players.findIndex(p => p?.id === payload.playerId);
-        const nextIndex = (currentIndex + 1) % 2;
-        nextPlayerId = players[nextIndex]?.id || null;
-    }
-
-    const newState: any = {
-      ...gameState,
-      board: newBoard,
-      winner: winnerSymbol,
-      status: status,
-      currentTurnPlayerId: nextPlayerId,
-      lastMoveAt: Date.now(),
-      scores: updatedScores,
-    };
-
-    this.rooms.set(payload.roomId, newState);
-    return { success: true, newState };
-  }
-
-  public resetGame(roomId: string): GameState | undefined {
-    const gameState = this.rooms.get(roomId);
-    if (!gameState) {
-      return undefined;
-    }
-
-    const newState: any = {
-      ...gameState,
-      board: [null, null, null, null, null, null, null, null, null],
-      winner: null,
-      status: 'PLAYING',
-      currentTurnPlayerId: gameState.players.find(p => p?.symbol === 'X')?.id || gameState.players[0]?.id || null,
-      lastMoveAt: Date.now(),
-    };
-
-    this.rooms.set(roomId, newState);
-    return newState;
-  }
-
-  private calculateWinner(board: (PlayerSymbol | null)[]): Winner {
-    const winPatterns: number[][] = [
-      [0, 1, 2], [3, 4, 5], [6, 7, 8], // Rows
-      [0, 3, 6], [1, 4, 7], [2, 5, 8], // Cols
-      [0, 4, 8], [2, 4, 6],             // Diagonals
-    ];
-
-    for (const pattern of winPatterns) {
-      const [a, b, c] = pattern;
-      if (board[a] && board[a] === board[b] && board[a] === board[c]) {
-        return board[a] as PlayerSymbol;
-      }
-    }
-
-    if (!board.includes(null)) {
-      return 'DRAW';
-    }
-
-    return null;
-  }
+  if (action.revision !== room.revision)
+    return 'The board changed. Check your turn.'
+  if (room.result || who !== room.turn || room.board[action.cell])
+    return 'That move is unavailable.'
+  room.board[action.cell] = who
+  room.line =
+    lines.find((line) => line.every((i) => room.board[i] === who)) ?? []
+  if (room.line.length) room.result = who
+  else if (!room.board.includes(null)) room.result = 'draw'
+  else room.turn = who === 'X' ? 'O' : 'X'
+  if (room.result) room.scores[room.result]++
 }

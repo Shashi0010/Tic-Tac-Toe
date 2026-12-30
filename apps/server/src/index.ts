@@ -1,112 +1,260 @@
-import express from 'express';
-import { createServer } from 'http';
-import { Server } from 'socket.io';
-import crypto from 'crypto';
-import { RoomManager } from './RoomManager';
+import { createServer } from 'node:http'
+import { Server, Socket } from 'socket.io'
+import { createClient } from 'redis'
+import { ActionSchema, Action, Reply, Mark } from '@tic-tac-toe/shared'
+import {
+  create,
+  newCode,
+  Match,
+  play,
+  presence,
+  seat,
+  empty,
+} from './RoomManager'
 
-const app = express();
-const httpServer = createServer(app);
-const io = new Server(httpServer, {
-  cors: {
-    origin: "http://localhost:5173",
-    methods: ["GET", "POST"]
+const origins = (
+  process.env.WEB_ORIGINS ||
+  'http://localhost:5173,http://127.0.0.1:5173,https://tic-tac-toe-web-ybv5.vercel.app'
+)
+  .split(',')
+  .map((o) => o.trim())
+const http = createServer()
+const io = new Server(http, {
+  cors: { origin: origins },
+  allowRequest: (req, done) =>
+    done(null, !req.headers.origin || origins.includes(req.headers.origin)),
+  maxHttpBufferSize: 4096,
+})
+const redis = process.env.REDIS_URL
+  ? createClient({ url: process.env.REDIS_URL, disableOfflineQueue: true })
+  : null
+redis?.on('error', () => console.error('Room storage unavailable'))
+const rooms = new Map<string, Match>()
+const key = (code: string) => 'ttt:v2:' + code
+const gone: Reply = {
+  error: 'This room has closed or expired.',
+  reason: 'gone',
+}
+const offline: Reply = {
+  error: 'Room storage is temporarily unavailable. Please retry.',
+  reason: 'offline',
+}
+const attempts = new Map<string, { until: number; count: number }>()
+
+// Serialize transitions per room, including persistence. One game server owns live sockets.
+const queues = new Map<string, Promise<void>>()
+function serialize(code: string, task: () => Promise<void>) {
+  const next = (queues.get(code) ?? Promise.resolve())
+    .then(task)
+    .catch(() => console.error('Room transition failed', code))
+  queues.set(code, next)
+  void next.then(() => {
+    if (queues.get(code) === next) queues.delete(code)
+  })
+}
+async function load(code: string): Promise<Match | undefined> {
+  const local = rooms.get(code)
+  if (local) return structuredClone(local)
+  const raw = await redis?.get(key(code))
+  if (!raw) return
+  const m: Match = JSON.parse(raw)
+  // A freshly started process cannot inherit another process's sockets.
+  m.sockets = {}
+  const expires = m.room.expiresAt
+  presence(m)
+  if (expires) m.room.expiresAt = expires
+  return m
+}
+async function persist(m: Match) {
+  const ttl = m.room.expiresAt
+    ? Math.max(1, m.room.expiresAt - Date.now())
+    : Math.max(empty, 120000)
+  await redis?.set(
+    key(m.room.code),
+    JSON.stringify({ room: m.room, tokens: m.tokens }),
+    { PX: ttl },
+  )
+}
+async function publish(m: Match, event: string) {
+  const { room } = m
+  room.revision++
+  await persist(m)
+  rooms.set(room.code, m)
+  for (const id of Object.values(m.sockets)) io.to(id).emit('state', room)
+  if (process.env.GAME_LOG === '1')
+    console.info(
+      JSON.stringify({
+        event,
+        code: room.code,
+        round: room.round,
+        revision: room.revision,
+        phase: room.phase,
+        result: room.result,
+        time: Date.now(),
+      }),
+    )
+}
+async function close(m: Match) {
+  await redis?.del(key(m.room.code))
+  rooms.delete(m.room.code)
+  for (const id of Object.values(m.sockets)) {
+    const socket = io.sockets.sockets.get(id)
+    if (socket) {
+      delete socket.data.code
+      socket.emit('closed', gone.error)
+    }
   }
-});
-
-const roomManager = new RoomManager();
-
-io.on('connection', (socket) => {
-  console.log(`User connected: ${socket.id}`);
-
-  socket.on('ROOM_JOIN_REQUEST', (data) => {
-    try {
-      const { roomId, playerName, symbol } = data;
-
-      // Find or create room
-      const roomIdToUse = roomId === 'new' ? crypto.randomUUID() : roomId;
-
-      const { player, gameState } = roomManager.joinOrCreateRoom(roomIdToUse, playerName, symbol, socket.id);
-
-      // Register the socket to the room in socket.io sense
-      socket.join(roomIdToUse);
-
-      // Emit success to the joining player
-      socket.emit('ROOM_JOIN_SUCCESS', { player, gameState });
-
-      // Notify others in the room about the new player/state change
-      socket.to(roomIdToUse).emit('STATE_SYNC', gameState);
-
-      console.log(`Player ${player.name} (${player.id}) joined room ${roomIdToUse}`);
-      } catch (error) {
-        console.error('Join error:', error instanceof Error ? error.message : "Unknown error");
-        socket.emit('GAME_ERROR', {
-          code: 'JOIN_FAILED',
-          message: error instanceof Error ? error.message : 'Invalid join request'
-        });
-      }
-    });
-
-  socket.on('RESET_GAME', (data) => {
-    try {
-      const { roomId } = data;
-      const newState = roomManager.resetGame(roomId);
-
-      if (newState) {
-        io.to(roomId).emit('STATE_SYNC', newState);
-        console.log(`Game reset in room ${roomId}`);
-      } else {
-        socket.emit('GAME_ERROR', {
-          code: 'ROOM_NOT_FOUND',
-          message: 'Room not found'
-        });
-      }
-    } catch (error) {
-      console.error('Reset error:', error instanceof Error ? error.message : "Unknown error");
-      socket.emit('GAME_ERROR', {
-        code: 'MALFORMED_PAYLOAD',
-        message: 'Invalid reset request payload format'
-      });
+}
+function disconnected(m: Match) {
+  let changed = false
+  for (const p of m.room.players) {
+    const id = m.sockets[p.mark]
+    if (id && !io.sockets.sockets.has(id)) {
+      delete m.sockets[p.mark]
+      changed = true
     }
-  });
-
-  socket.on('MOVE_SUBMIT', (data) => {
-    try {
-      const { roomId, playerId, cellIndex } = data;
-      const result = roomManager.submitMove({ roomId, playerId, cellIndex });
-
-      if (result.success) {
-        // Broadcast the new state to everyone in the room
-        io.to(roomId).emit('STATE_SYNC', result.newState);
-        console.log(`Move accepted in room ${roomId} by player ${playerId}`);
-      } else {
-        // Notify only the sender of the error
-        socket.emit('GAME_ERROR', {
-          code: 'INVALID_MOVE',
-          message: result.error
-        });
-      }
-    } catch (error) {
-      console.error('Move error:', error instanceof Error ? error.message : "Unknown error");
-      socket.emit('GAME_ERROR', {
-        code: 'MALFORMED_PAYLOAD',
-        message: 'Invalid move payload format'
-      });
-    }
-  });
-
-  socket.on('disconnect', () => {
-    const player = roomManager.getPlayerBySocketId(socket.id);
-    if (player) {
-      console.log(`Player ${player.name} (${player.id}) disconnected. Cleaning up.`);
-      roomManager.unregisterPlayer(socket.id);
+  }
+  if (changed) presence(m)
+  return changed
+}
+async function processAction(
+  socket: Socket,
+  code: string,
+  a: Action,
+): Promise<Reply> {
+  let m = await load(code)
+  if (m?.room.expiresAt && m.room.expiresAt <= Date.now()) {
+    await close(m)
+    return gone
+  }
+  if (a.type === 'create') {
+    if (m) return { error: 'Please create the room again.' }
+    m = create(code)
+  }
+  if (!m) return gone
+  const { room } = m
+  if (a.type === 'create' || a.type === 'join' || a.type === 'resume') {
+    let you: Mark
+    let old: string | undefined
+    if (a.type === 'resume') {
+      const player = room.players.find((p) => m.tokens[p.mark] === a.token)
+      if (!player)
+        return { error: 'This seat could not be restored.', reason: 'gone' }
+      you = player.mark
+      old = m.sockets[you]
+      if (
+        old &&
+        old !== socket.id &&
+        io.sockets.sockets.has(old) &&
+        !a.takeover
+      )
+        return { error: 'This game is open in another tab.', reason: 'busy' }
     } else {
-      console.log(`User disconnected: ${socket.id}`);
-      roomManager.unregisterPlayer(socket.id);
+      if (room.players.length >= 2) return { error: 'Both places are taken.' }
+      you = a.type === 'create' ? 'X' : 'O'
+      seat(m, you, a.name)
     }
-  });
-});
-
-const PORT = process.env.PORT || 3001;
-httpServer.listen(PORT, () => {
-  console.log(`Server running on port ${PORT}`);
-});
+    m.sockets[you] = socket.id
+    presence(m)
+    await publish(m, a.type)
+    socket.data.code = code
+    if (old && old !== socket.id) {
+      const previous = io.sockets.sockets.get(old)
+      if (previous) {
+        delete previous.data.code
+        previous.emit('replaced')
+      }
+    }
+    return { room, you, token: m.tokens[you] }
+  }
+  const you = room.players.find((p) => m.sockets[p.mark] === socket.id)?.mark
+  if (!you) return gone
+  if (a.type === 'leave') {
+    await close(m)
+    return {}
+  }
+  if (disconnected(m)) await publish(m, 'disconnect')
+  if (a.type === 'sync') return { room, you, token: m.tokens[you] }
+  const error = play(room, you, a)
+  if (error) return { room, error }
+  await publish(m, a.type)
+  return { room }
+}
+function cleanup(code: string, refresh = false) {
+  serialize(code, async () => {
+    const m = rooms.get(code)
+    if (!m) return
+    if (m.room.expiresAt && Date.now() >= m.room.expiresAt) {
+      await close(m)
+      return
+    }
+    const copy = structuredClone(m)
+    if (disconnected(copy)) await publish(copy, 'disconnect')
+    else if (refresh && redis) await persist(copy)
+  })
+}
+let tick = 0
+setInterval(() => {
+  tick++
+  for (const code of rooms.keys()) cleanup(code, tick % 30 === 0)
+  for (const [ip, limit] of attempts)
+    if (Date.now() >= limit.until) attempts.delete(ip)
+}, 1000).unref()
+io.on('connection', (socket) => {
+  let pending = false
+  socket.on('action', (payload: unknown, ack: (reply: Reply) => void) => {
+    if (typeof ack !== 'function') return
+    const parsed = ActionSchema.safeParse(payload)
+    if (!parsed.success)
+      return ack({ error: 'Check the name or six-character room code.' })
+    const a = parsed.data
+    if (pending) return ack({ error: 'Still processing your last action.' })
+    const entering =
+      a.type === 'create' || a.type === 'join' || a.type === 'resume'
+    if (entering && socket.data.code)
+      return ack({ error: 'Already in a game.' })
+    if (a.type === 'create' || a.type === 'join') {
+      const ip = socket.handshake.address
+      const limit = attempts.get(ip) ?? { until: Date.now() + 60000, count: 0 }
+      attempts.set(ip, limit)
+      if (++limit.count > 60)
+        return ack({ error: 'Too many attempts. Try again in a minute.' })
+    }
+    const code =
+      a.type === 'create' ? newCode() : 'code' in a ? a.code : socket.data.code
+    if (!code) return ack(gone)
+    pending = true
+    serialize(code, async () => {
+      try {
+        const reply = await processAction(socket, code, a)
+        if (reply.error && process.env.GAME_LOG === '1')
+          console.info(
+            JSON.stringify({
+              event: a.type,
+              code,
+              error: reply.error,
+              time: Date.now(),
+            }),
+          )
+        ack(reply)
+      } catch {
+        ack(offline)
+      } finally {
+        pending = false
+        if (!socket.connected) cleanup(code)
+      }
+    })
+  })
+  socket.on('disconnect', () => {
+    if (socket.data.code) cleanup(socket.data.code)
+  })
+})
+async function start() {
+  await redis?.connect()
+  http.listen(Number(process.env.PORT ?? 3001), () => {
+    const address = http.address()
+    if (address && typeof address !== 'string')
+      console.log('Server running on port ' + address.port)
+  })
+}
+void start()

@@ -1,76 +1,286 @@
-import { useEffect, useState, useCallback } from 'react';
-import { io } from 'socket.io-client';
-import type { GameState, Player, PlayerSymbol } from '@tic-tac-toe/shared';
+import { useEffect, useRef, useState } from 'react'
+import { io } from 'socket.io-client'
+import type { Action, Mark, Reply, Room } from '@tic-tac-toe/shared'
 
-// 1. Move socket OUTSIDE the hook. It connects exactly once.
-const serverUrl = import.meta.env.PROD
-  ? 'https://tic-tac-toe-server-3dd0.onrender.com'
-  : 'http://localhost:3001';
-
-const socket = io(serverUrl, {
-  transports: ['websocket'],
-});
+const endpoint =
+  import.meta.env.VITE_SERVER_URL ||
+  (import.meta.env.PROD
+    ? 'https://tic-tac-toe-server-3dd0.onrender.com'
+    : 'http://localhost:3001')
+const route = () =>
+  location.pathname.match(/^\/room\/([A-Z2-9]{6})\/?$/i)?.[1].toUpperCase() ||
+  ''
+type Seat = { token: string; code: string; name: string }
+type Connection =
+  | 'Connecting'
+  | 'Connected'
+  | 'Reconnecting'
+  | 'Restoring game'
+  | 'Syncing game'
+  | 'Open elsewhere'
+const key = (code: string) => 'ttt-seat-' + code
+const last = 'ttt-last'
+function read(code?: string): Seat | null {
+  try {
+    const id = code || localStorage.getItem(last)
+    const seat = JSON.parse(localStorage.getItem(key(id || '')) || 'null')
+    if (
+      seat &&
+      seat.code === id &&
+      typeof seat.token === 'string' &&
+      typeof seat.name === 'string'
+    )
+      return seat
+  } catch {
+    /* Private browsing may disable persistent storage. */
+  }
+  return null
+}
+function save(seat: Seat) {
+  try {
+    localStorage.setItem(key(seat.code), JSON.stringify(seat))
+    localStorage.setItem(last, seat.code)
+    return true
+  } catch {
+    return false
+  }
+}
+function forget(code: string) {
+  try {
+    localStorage.removeItem(key(code))
+    if (localStorage.getItem(last) === code) localStorage.removeItem(last)
+  } catch {
+    /* The in-memory seat is cleared too. */
+  }
+}
+function path(code: string) {
+  return code ? '/room/' + code : '/'
+}
 
 export function useGameSocket() {
-  const [player, setPlayer] = useState<Player | null>(null);
-  const [gameState, setGameState] = useState<GameState | null>(null);
-  const [error, setError] = useState<{ code: string; message: string } | null>(null);
-  const [isConnected, setIsConnected] = useState(socket.connected);
+  const [room, setRoom] = useState<Room | null>(null)
+  const [you, setYou] = useState<Mark | null>(null)
+  const [error, setError] = useState('')
+  const [pending, setPending] = useState(false)
+  const [connection, status] = useState<Connection>('Connecting')
+  const [invite, setInvite] = useState(route)
+  const [saved, setSaved] = useState(() => read())
+  const [volatile, setVolatile] = useState(false)
+  const controller = useRef<{
+    send: (a: Action) => void
+    resume: (s: Seat, takeover: boolean) => void
+    home: () => void
+  } | null>(null)
 
   useEffect(() => {
-    // 2. Safely wire up events without recreating the socket
-    function onConnect() { setIsConnected(true); }
-    function onDisconnect() { setIsConnected(false); }
-
-    function onRoomJoinSuccess(data: { player: Player; gameState: GameState }) {
-      setPlayer(data.player);
-      setGameState(data.gameState);
-      setError(null);
+    const socket = io(endpoint, {
+      autoConnect: false,
+      transports: ['websocket'],
+    })
+    let seat = route() ? read(route()) : null
+    let generation = 0
+    let busy = false
+    let blocked = false
+    let retry: number | undefined
+    let active = true
+    function reset() {
+      generation++
+      clearTimeout(retry)
+      busy = false
+      setPending(false)
     }
-
-    function onStateSync(data: GameState) {
-      setGameState(data);
+    function update(next: Room) {
+      setRoom((old) =>
+        old && old.code === next.code && old.revision > next.revision
+          ? old
+          : next,
+      )
     }
-
-    function onGameError(err: { code: string; message: string }) {
-      setError(err);
+    function lobby(message: string, remove: boolean) {
+      reset()
+      if (remove && seat) forget(seat.code)
+      if (route()) history.replaceState(null, '', '/')
+      setSaved(remove ? read() : seat || read())
+      seat = null
+      blocked = false
+      setYou(null)
+      setInvite('')
+      setRoom(null)
+      setError(message)
+      status(socket.connected ? 'Connected' : 'Reconnecting')
     }
-
-    socket.on('connect', onConnect);
-    socket.on('disconnect', onDisconnect);
-    socket.on('ROOM_JOIN_SUCCESS', onRoomJoinSuccess);
-    socket.on('STATE_SYNC', onStateSync);
-    socket.on('GAME_ERROR', onGameError);
-
-    // 3. Clean up listeners on unmount, but leave the socket alive
+    function sync() {
+      if (!busy && seat && !blocked && socket.connected) send({ type: 'sync' })
+    }
+    function send(action: Action) {
+      if (busy || !socket.connected) return
+      const id = ++generation
+      clearTimeout(retry)
+      busy = true
+      setPending(true)
+      if (action.type !== 'sync') setError('')
+      socket
+        .timeout(6000)
+        .emit('action', action, (err: Error | null, reply: Reply) => {
+          if (!active || generation !== id || !socket.connected) return
+          reset()
+          if (err || reply.reason === 'offline') {
+            if (action.type === 'join' && reply?.reason === 'offline') {
+              status('Connected')
+              setError(reply.error || 'Please try again.')
+              return
+            }
+            setError(
+              reply?.error || 'The server took too long. Checking your game…',
+            )
+            status('Syncing game')
+            retry = window.setTimeout(() => {
+              if (action.type === 'resume') send(action)
+              else send({ type: 'sync' })
+            }, 1200)
+            return
+          }
+          if (reply.reason === 'busy') {
+            blocked = true
+            status('Open elsewhere')
+            setError(reply.error || '')
+            // During a short outage the server may still be waiting for the old socket's heartbeat.
+            retry = window.setTimeout(() => {
+              if (seat && blocked && socket.connected) resume(seat)
+            }, 5000)
+            return
+          }
+          if (reply.reason === 'gone' && action.type !== 'join') {
+            lobby(reply.error || 'Game unavailable.', true)
+            return
+          }
+          if (action.type === 'leave' && !reply.error) {
+            lobby('', true)
+            return
+          }
+          status('Connected')
+          if (reply.room) {
+            const r = reply.room
+            if (reply.token && reply.you) {
+              seat = {
+                code: r.code,
+                token: reply.token,
+                name: r.players.find((p) => p.mark === reply.you)!.name,
+              }
+              setVolatile(!save(seat))
+              setSaved(seat)
+              setYou(reply.you)
+              if (route() !== r.code) history.pushState(null, '', path(r.code))
+              setInvite(r.code)
+            }
+            update(r)
+          }
+          setError(reply.error || '')
+        })
+    }
+    function resume(previous: Seat, takeover = false) {
+      if (busy || !socket.connected) return
+      seat = previous
+      setSaved(previous)
+      blocked = false
+      status('Restoring game')
+      send({
+        type: 'resume',
+        code: previous.code,
+        token: previous.token,
+        takeover,
+      })
+    }
+    function connect() {
+      reset()
+      if (blocked) {
+        status('Open elsewhere')
+        return
+      }
+      if (seat) resume(seat)
+      else status('Connected')
+    }
+    function reconnect() {
+      reset()
+      status('Reconnecting')
+    }
+    function navigate() {
+      reset()
+      blocked = false
+      socket.disconnect()
+      const code = route()
+      const previous = seat
+      seat = code ? (previous?.code === code ? previous : read(code)) : null
+      setSaved(previous || read())
+      setInvite(code)
+      setRoom(null)
+      setYou(null)
+      setError('')
+      status('Connecting')
+      socket.connect()
+    }
+    function hide() {
+      reset()
+      socket.disconnect()
+    }
+    function show(e: PageTransitionEvent) {
+      if (e.persisted) navigate()
+    }
+    function visible() {
+      if (!document.hidden) sync()
+    }
+    socket.on('connect', connect)
+    socket.on('connect_error', reconnect)
+    socket.on('disconnect', reconnect)
+    socket.on('state', (r: Room) => {
+      if (r.code === seat?.code) update(r)
+    })
+    socket.on('closed', (message: string) => lobby(message, true))
+    socket.on('replaced', () => {
+      reset()
+      blocked = true
+      status('Open elsewhere')
+      setError('This game moved to another tab.')
+    })
+    controller.current = { send, resume, home: () => lobby('', false) }
+    window.addEventListener('popstate', navigate)
+    window.addEventListener('pagehide', hide)
+    window.addEventListener('pageshow', show)
+    document.addEventListener('visibilitychange', visible)
+    const timer = setInterval(sync, 30000)
+    socket.connect()
     return () => {
-      socket.off('connect', onConnect);
-      socket.off('disconnect', onDisconnect);
-      socket.off('ROOM_JOIN_SUCCESS', onRoomJoinSuccess);
-      socket.off('STATE_SYNC', onStateSync);
-      socket.off('GAME_ERROR', onGameError);
-    };
-  }, []);
-
-  const joinRoom = useCallback((roomId: string, playerName: string, symbol: PlayerSymbol) => {
-    socket.emit('ROOM_JOIN_REQUEST', { roomId, playerName, symbol });
-  }, []);
-
-  const submitMove = useCallback((cellIndex: number) => {
-    if (gameState && player) {
-      socket.emit('MOVE_SUBMIT', {
-        roomId: gameState.roomId,
-        playerId: player.id,
-        cellIndex,
-      });
+      active = false
+      controller.current = null
+      clearInterval(timer)
+      clearTimeout(retry)
+      window.removeEventListener('popstate', navigate)
+      window.removeEventListener('pagehide', hide)
+      window.removeEventListener('pageshow', show)
+      document.removeEventListener('visibilitychange', visible)
+      socket.removeAllListeners()
+      socket.disconnect()
     }
-  }, [gameState, player]);
-
-  const resetGame = useCallback(() => {
-    if (gameState) {
-      socket.emit('RESET_GAME', { roomId: gameState.roomId });
-    }
-  }, [gameState]);
-
-  return { player, gameState, isConnected, error, joinRoom, submitMove, resetGame };
+  }, [])
+  return {
+    room,
+    you,
+    invite,
+    saved,
+    error,
+    pending,
+    connection,
+    volatile,
+    send: (a: Action) => {
+      const existing = a.type === 'join' ? read(a.code) : null
+      if (existing) controller.current?.resume(existing, false)
+      else controller.current?.send(a)
+    },
+    resume: (takeover = false) => {
+      const previous = takeover && invite ? read(invite) || saved : saved
+      if (previous) controller.current?.resume(previous, takeover)
+    },
+    home: () => controller.current?.home(),
+  }
 }
+export type Game = ReturnType<typeof useGameSocket>
