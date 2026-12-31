@@ -2,6 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const {
   exporter,
+  productStats,
   PlayerEvents,
   RoomEvents,
 } = require('../apps/server/dist/analytics')
@@ -123,6 +124,7 @@ test('PostHog export uses anonymous profiles, bounded bursts and nonblocking del
   for (let i = 0; i < 200; i++) send('room', 'unique', 'room_created', {})
   await new Promise((resolve) => setImmediate(resolve))
   assert.equal(sent.length, 100)
+  assert.equal(productStats.dropped, 300)
 })
 
 test(

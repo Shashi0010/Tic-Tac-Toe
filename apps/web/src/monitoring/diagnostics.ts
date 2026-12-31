@@ -121,6 +121,7 @@ export function observeSocket() {
       const start = performance.now()
       if (action.type === 'resume') restoring ??= start
       return (timeout: boolean, reply?: Reply) => {
+        if (reply?.reason === 'limited' || reply?.reason === 'capacity') return
         const round = previous?.round
         const context: Partial<Diagnostic> = {
           action: action.type,

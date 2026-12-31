@@ -1,5 +1,6 @@
+import { Peers } from '../limits'
 import type { RequestListener } from 'node:http'
-import { timingSafeEqual } from 'node:crypto'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { DiagnosticSchema } from '@tic-tac-toe/shared'
 import { Metrics, serverVersion } from './metrics'
 import { dashboard } from './dashboard'
@@ -7,7 +8,14 @@ interface Options {
   metrics: Metrics
   origins: string[]
   ready: () => boolean
-  active: () => { rooms: number; sockets: number; paused: number }
+  active: () => {
+    rooms: number
+    sockets: number
+    paused: number
+    waiting: number
+    residentMiB: number
+    product: { dropped: number; failed: number }
+  }
 }
 export function routes({
   metrics,
@@ -16,11 +24,14 @@ export function routes({
   active,
 }: Options): RequestListener {
   const token = process.env.MONITORING_TOKEN ?? ''
+  const senders = new Peers(120)
   let budget = 600
   let resetAt = Date.now() + 60000
   return (req, res) => {
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Referrer-Policy', 'no-referrer')
+    res.setHeader('X-Frame-Options', 'DENY')
     const path = req.url?.split('?')[0]
     function reply(status: number, body?: object) {
       res.writeHead(status, { 'Content-Type': 'application/json' })
@@ -35,12 +46,17 @@ export function routes({
       if (path === '/version') return reply(200, serverVersion)
       if (metrics.enabled && token.length >= 32) {
         if (path === '/monitoring') {
+          const nonce = randomBytes(18).toString('base64')
           res.writeHead(200, {
             'Content-Type': 'text/html; charset=utf-8',
-            'Content-Security-Policy':
-              "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'",
+            'Content-Security-Policy': `default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'`,
           })
-          return res.end(dashboard)
+          return res.end(
+            dashboard.replace(
+              /<(script|style)>/g,
+              '<$1 nonce="' + nonce + '">',
+            ),
+          )
         }
         if (path === '/metrics') {
           const supplied = Buffer.from(req.headers.authorization ?? '')
@@ -48,8 +64,10 @@ export function routes({
           if (
             supplied.length !== required.length ||
             !timingSafeEqual(supplied, required)
-          )
+          ) {
+            metrics.record({ kind: 'metrics_denied' })
             return reply(401)
+          }
           return reply(200, { ...metrics.snapshot(), active: active() })
         }
       }
@@ -65,15 +83,22 @@ export function routes({
       return reply(415)
     if (Date.now() >= resetAt) {
       resetAt = Date.now() + 60000
+      senders.prune()
       budget = 600
     }
-    if (budget-- <= 0) return reply(429)
+    if (budget <= 0 || !senders.take(req.socket.remoteAddress ?? '')) {
+      metrics.record({ kind: 'diagnostic_limited' })
+      return reply(429)
+    }
+    budget--
     if (Number(req.headers['content-length']) > 512) return reply(413)
-    let raw = ''
+    const chunks: Buffer[] = []
+    let bytes = 0
     req.on('data', (chunk: Buffer) => {
       if (res.writableEnded) return
-      if (raw.length + chunk.length > 512) return reply(413)
-      raw += chunk.toString('utf8')
+      bytes += chunk.length
+      if (bytes > 512) return reply(413)
+      chunks.push(chunk)
     })
     req.on('error', () => {
       if (!res.writableEnded) reply(400)
@@ -81,7 +106,9 @@ export function routes({
     req.on('end', () => {
       if (res.writableEnded) return
       try {
-        const parsed = DiagnosticSchema.safeParse(JSON.parse(raw))
+        const parsed = DiagnosticSchema.safeParse(
+          JSON.parse(Buffer.concat(chunks).toString('utf8')),
+        )
         if (!parsed.success) return reply(400)
         metrics.record(parsed.data)
         return reply(204)

@@ -57,7 +57,7 @@ async function load(){
  const {attempts,failed,alert}=data.recovery
  el('recovery').className=alert?'warn':''
  el('recovery').textContent=(alert?'Elevated failure rate · ':'')+'Seat recovery · Last 15 minutes · '+(attempts? (attempts-failed)+' of '+attempts+' attempts succeeded':'No eligible reports')
- rows('service',[['Open rooms',data.active.rooms],['Paused rooms',data.active.paused],['Connections',data.active.sockets],['PostHog',data.exporting?'Enabled':'Off'],['Export failures',data.exportFailures]])
+ rows('service',[['Open rooms',data.active.rooms],['Waiting rooms',data.active.waiting],['Paused rooms',data.active.paused],['Process memory (MiB)',data.active.residentMiB],['Capacity rejections',c.capacity_rejected||0],['Limited actions',c.rate_limited||0],['Product events dropped',data.active.product.dropped],['Product export failures',data.active.product.failed],['Connections',data.active.sockets],['PostHog',data.exporting?'Enabled':'Off'],['Export failures',data.exportFailures]])
  rows('game',[['Moves accepted',c.move_ok||0],['Rematches accepted',c.rematch_ok||0],['Acknowledgement timeouts',c.action_timeout||0],['Suspected stalls',c.suspected_game_stall||0],['Restored seats',c.resume_ok||0],['Failed syncs',c.sync_failed||0],['Recovered syncs',c.sync_recovered||0]])
  const labels={initial_connect:'Initial connection',create_ack:'Create room',join_ack:'Join room',move_ack:'Move',rematch_ack:'Rematch',restore_ok:'Restore seat',reconnect:'Reconnect',seat_busy:'Seat in use'}
  const latency=Object.entries(data.p95).map(([k,v])=>[labels[k]||k.replaceAll('_',' '),v+' ms'])

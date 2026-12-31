@@ -14,14 +14,32 @@ import {
   empty,
 } from './RoomManager'
 
-import { capture, PlayerEvents, RoomEvents } from './analytics'
+import { capture, PlayerEvents, RoomEvents, productStats } from './analytics'
+import {
+  maxConnections,
+  maxRooms,
+  waitingMs,
+  Peers,
+  socketLimits,
+} from './limits'
 const product = capture ? new RoomEvents(capture) : undefined
 const origins = (
-  process.env.WEB_ORIGINS ||
-  'http://localhost:5173,http://127.0.0.1:5173,https://xomatch.vercel.app,https://tic-tac-toe-web-ybv5.vercel.app'
+  process.env.WEB_ORIGINS ??
+  (process.env.RENDER_SERVICE_ID
+    ? 'https://xomatch.vercel.app,https://tic-tac-toe-web-ybv5.vercel.app'
+    : 'http://localhost:5173,http://127.0.0.1:5173')
 )
   .split(',')
   .map((o) => o.trim())
+if (origins.some((o) => !/^https?:\/\//.test(o) || new URL(o).origin !== o))
+  throw new Error('Invalid WEB_ORIGINS')
+const peers = {
+  create: new Peers(60),
+  join: new Peers(120),
+  resume: new Peers(180),
+  connect: new Peers(300),
+}
+const occupied = new Set<string>()
 const metrics = new Metrics()
 const http = createServer(
   routes({
@@ -31,6 +49,11 @@ const http = createServer(
       http.listening && io.engine !== undefined && (!redis || redis.isReady),
     active: () => ({
       rooms: rooms.size,
+      waiting: Array.from(rooms.values()).filter(
+        (m) => m.room.phase === 'waiting',
+      ).length,
+      residentMiB: Math.round(process.memoryUsage.rss() / 1048576),
+      product: { ...productStats },
       sockets: io.sockets.sockets.size,
       paused: Array.from(rooms.values()).filter(
         (m) => m.room.phase === 'paused',
@@ -38,10 +61,23 @@ const http = createServer(
     }),
   }),
 )
+http.maxConnections = maxConnections + 64
 const io: Server = new Server(http, {
   cors: { origin: origins },
-  allowRequest: (req, done) =>
-    done(null, !req.headers.origin || origins.includes(req.headers.origin)),
+  serveClient: false,
+  transports: ['websocket'],
+  allowRequest: (req, done) => {
+    if (req.headers.origin && !origins.includes(req.headers.origin))
+      return done(null, false)
+    if (
+      io.engine.clientsCount >= maxConnections ||
+      !peers.connect.take(req.socket.remoteAddress ?? '')
+    ) {
+      metrics.record({ kind: 'connection_limited' })
+      return done(null, false)
+    }
+    done(null, true)
+  },
   maxHttpBufferSize: 4096,
 })
 const redis = process.env.REDIS_URL
@@ -68,7 +104,19 @@ const offline: Reply = {
   error: 'Room storage is temporarily unavailable. Please retry.',
   reason: 'offline',
 }
-const attempts = new Map<string, { until: number; count: number }>()
+const limited: Reply = {
+  reason: 'limited',
+  error: 'Please wait a few seconds and try again.',
+}
+const capacity: Reply = {
+  reason: 'capacity',
+  error: 'The server is busy. Please try again shortly.',
+}
+function expired(m: Match) {
+  const deadline =
+    m.room.expiresAt ?? (m.room.phase === 'waiting' ? m.waitUntil : undefined)
+  return deadline !== undefined && deadline <= Date.now()
+}
 
 // Serialize transitions per room, including persistence. One game server owns live sockets.
 const queues = new Map<string, Promise<void>>()
@@ -107,6 +155,7 @@ async function persist(m: Match) {
 }
 async function publish(m: Match, event: string) {
   const { room } = m
+  if (room.phase === 'waiting') m.waitUntil = Date.now() + waitingMs
   room.revision++
   if (metrics.enabled && inconsistent(room))
     metrics.record({ kind: 'state_inconsistent' })
@@ -155,7 +204,7 @@ async function processAction(
   a: Action,
 ): Promise<Reply> {
   let m = await load(code)
-  if (m?.room.expiresAt && m.room.expiresAt <= Date.now()) {
+  if (m && expired(m)) {
     metrics.record({ kind: 'room_expired' })
     await close(m)
     return gone
@@ -171,8 +220,10 @@ async function processAction(
     let old: string | undefined
     if (a.type === 'resume') {
       const player = room.players.find((p) => m.tokens[p.mark] === a.token)
-      if (!player)
-        return { error: 'This seat could not be restored.', reason: 'gone' }
+      if (!player) {
+        metrics.record({ kind: 'access_denied' })
+        return gone
+      }
       you = player.mark
       old = m.sockets[you]
       if (
@@ -187,9 +238,21 @@ async function processAction(
       you = a.type === 'create' ? 'X' : 'O'
       seat(m, you, a.name)
     }
+    // Reserve before awaiting persistence so concurrent creates cannot overbook.
+    if (!rooms.has(code)) {
+      if (rooms.size + occupied.size >= maxRooms) {
+        metrics.record({ kind: 'capacity_rejected' })
+        return capacity
+      }
+      occupied.add(code)
+    }
     m.sockets[you] = socket.id
     presence(m)
-    await publish(m, a.type)
+    try {
+      await publish(m, a.type)
+    } finally {
+      occupied.delete(code)
+    }
     socket.data.code = code
     if (old && old !== socket.id) {
       const previous = io.sockets.sockets.get(old)
@@ -201,7 +264,10 @@ async function processAction(
     return { room, you, token: m.tokens[you] }
   }
   const you = room.players.find((p) => m.sockets[p.mark] === socket.id)?.mark
-  if (!you) return gone
+  if (!you) {
+    metrics.record({ kind: 'access_denied' })
+    return gone
+  }
   if (a.type === 'leave') {
     await close(m, 'leave')
     return {}
@@ -217,39 +283,70 @@ function cleanup(code: string, refresh = false) {
   serialize(code, async () => {
     const m = rooms.get(code)
     if (!m) return
-    if (m.room.expiresAt && Date.now() >= m.room.expiresAt) {
+    if (expired(m)) {
       metrics.record({ kind: 'room_expired' })
       await close(m)
       return
     }
+    if (Object.values(m.sockets).every((id) => io.sockets.sockets.has(id))) {
+      if (refresh && redis) await persist(m)
+      return
+    }
     const copy = structuredClone(m)
     if (disconnected(copy)) await publish(copy, 'disconnect')
-    else if (refresh && redis) await persist(copy)
   })
 }
 let tick = 0
 setInterval(() => {
   tick++
-  for (const code of rooms.keys()) cleanup(code, tick % 30 === 0)
-  for (const [ip, limit] of attempts)
-    if (Date.now() >= limit.until) attempts.delete(ip)
+  for (const code of rooms.keys())
+    if (!queues.has(code)) cleanup(code, tick % 30 === 0)
+  if (tick % 30 === 0) for (const peer of Object.values(peers)) peer.prune()
 }, 1000).unref()
 io.on('connection', (socket) => {
   socket.emit('protocol', serverVersion.protocolVersion)
+  const limits = socketLimits()
+  // Bound validation work even for malformed or unknown packets.
+  socket.use((_packet, next) => {
+    if (limits.packets.take()) return next()
+    metrics.record({ kind: 'rate_limited' })
+    // Close transport so normal reconnection can restore the saved seat.
+    socket.conn.close()
+  })
+  function admit(kind: keyof typeof limits) {
+    if (limits[kind].take()) return true
+    metrics.record({ kind: 'rate_limited' })
+    return false
+  }
   const player = capture ? new PlayerEvents(capture) : undefined
   if (player) {
-    socket.on('analytics_identity', (value) => player.identify(value))
-    socket.on('analytics_signal', (value) => player.signal(value))
+    socket.on('analytics_identity', (value) => {
+      if (value === null || admit('telemetry')) player.identify(value)
+      else player.identify(null)
+    })
+    socket.on('analytics_signal', (value) => {
+      if (admit('telemetry')) player.signal(value)
+    })
   }
   let pending = false
   socket.on('action', (payload: unknown, ack: (reply: Reply) => void) => {
     if (typeof ack !== 'function') return
+    if (pending) return ack({ error: 'Still processing your last action.' })
     const parsed = ActionSchema.safeParse(payload)
     if (!parsed.success) {
+      if (!admit('invalid')) return ack(limited)
       metrics.record({ kind: 'validation_rejected' })
       return ack({ error: 'Check the name or six-character room code.' })
     }
     const a = parsed.data
+    if (!admit(a.type)) return ack(limited)
+    if (
+      (a.type === 'create' || a.type === 'join' || a.type === 'resume') &&
+      !peers[a.type].take(socket.handshake.address)
+    ) {
+      metrics.record({ kind: 'rate_limited' })
+      return ack(limited)
+    }
     const entry = a.type === 'create' || a.type === 'join' ? a.type : undefined
     if (entry) player?.send('room_' + entry + '_attempted')
     const respond = (reply: Reply) => {
@@ -268,24 +365,22 @@ io.on('connection', (socket) => {
       if (a.type === 'move' && !reply.error) player?.moved()
       ack(reply)
     }
-    if (pending) return respond({ error: 'Still processing your last action.' })
+
     const entering =
       a.type === 'create' || a.type === 'join' || a.type === 'resume'
     if (entering && socket.data.code)
       return respond({ error: 'Already in a game.' })
-    if (a.type === 'create' || a.type === 'join') {
-      const ip = socket.handshake.address
-      const limit = attempts.get(ip) ?? { until: Date.now() + 60000, count: 0 }
-      attempts.set(ip, limit)
-      if (++limit.count > 60)
-        return respond({ error: 'Too many attempts. Try again in a minute.' })
-    }
+
     const code =
       a.type === 'create' ? newCode() : 'code' in a ? a.code : socket.data.code
-    if (!code) return respond(gone)
+    if (!code) {
+      metrics.record({ kind: 'access_denied' })
+      return respond(gone)
+    }
     pending = true
     serialize(code, async () => {
       try {
+        if (!socket.connected) return
         const reply = await processAction(socket, code, a)
         metrics.record({
           kind: reply.error ? `${a.type}_rejected` : `${a.type}_ok`,

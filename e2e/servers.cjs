@@ -11,7 +11,7 @@ module.exports = async function setup() {
       MONITORING_TOKEN: 'browser-tests-only-'.repeat(3),
       MONITORING_EXPORT: '0',
       PRODUCT_ANALYTICS_ENABLED: '0',
-      WEB_ORIGINS: 'http://127.0.0.1:5197',
+      WEB_ORIGINS: 'http://127.0.0.1:5197,http://127.0.0.1:5198',
       REDIS_URL: '',
     },
   })

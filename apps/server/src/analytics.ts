@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { release, type Room } from '@tic-tac-toe/shared'
 import { z } from 'zod'
 
+export const productStats = { dropped: 0, failed: 0 }
 type Fields = Record<string, string | number | boolean>
 type Sink = (
   entity: 'room' | 'player',
@@ -20,7 +21,10 @@ export function exporter(token: string, region?: string): Sink {
     const now = Date.now()
     credit = Math.min(100, credit + (Math.max(0, now - last) * 17) / 60000)
     last = now
-    if (credit < 1 || pending >= 64) return
+    if (credit < 1 || pending >= 64) {
+      productStats.dropped++
+      return
+    }
     credit--
     pending++
     const body = JSON.stringify({
@@ -46,9 +50,9 @@ export function exporter(token: string, region?: string): Sink {
           body,
         })
         await response.body?.cancel()
-        if (!response.ok) console.warn('Product analytics export rejected')
+        if (!response.ok) productStats.failed++
       } catch {
-        console.warn('Product analytics unavailable')
+        productStats.failed++
       } finally {
         pending--
       }
@@ -92,7 +96,10 @@ export class PlayerEvents {
       this.until = now + 60000
       this.count = 0
     }
-    if (++this.count > 30) return
+    if (++this.count > 30) {
+      productStats.dropped++
+      return
+    }
     const { browser, visit, device } = this.user
     this.sink('player', browser, event, { visit, device, ...fields })
   }

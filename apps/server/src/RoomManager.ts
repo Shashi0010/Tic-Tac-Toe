@@ -1,10 +1,12 @@
 import { randomInt, randomUUID } from 'node:crypto'
+import { setting } from './limits'
 import type { Action, Mark, Room } from '@tic-tac-toe/shared'
 
-export const grace = Number(process.env.GRACE_MS) || 600000
-export const empty = Number(process.env.EMPTY_MS) || 1800000
+export const grace = setting('GRACE_MS', 600000, 86400000)
+export const empty = setting('EMPTY_MS', 1800000, 86400000)
 export type Match = {
   room: Room
+  waitUntil?: number
   tokens: Partial<Record<Mark, string>>
   sockets: Partial<Record<Mark, string>>
 }

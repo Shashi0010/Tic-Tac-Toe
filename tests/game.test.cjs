@@ -4,16 +4,24 @@ const { spawn } = require('node:child_process')
 const { io } = require('socket.io-client')
 let server, url
 before(async () => {
-  server = spawn(process.execPath, ['apps/server/dist/index.js'], {
-    env: {
-      ...process.env,
-      PORT: '0',
-      REDIS_URL: '',
-      GRACE_MS: '1500',
-      EMPTY_MS: '3000',
+  server = spawn(
+    process.execPath,
+    [
+      '--require',
+      require.resolve('./game-clock.cjs'),
+      'apps/server/dist/index.js',
+    ],
+    {
+      env: {
+        ...process.env,
+        PORT: '0',
+        REDIS_URL: '',
+        GRACE_MS: '1500',
+        EMPTY_MS: '3000',
+      },
+      stdio: ['ignore', 'pipe', 'inherit'],
     },
-    stdio: ['ignore', 'pipe', 'inherit'],
-  })
+  )
   const data = await Promise.race([
     require('events').once(server.stdout, 'data'),
     require('events')

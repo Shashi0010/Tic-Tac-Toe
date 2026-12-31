@@ -7,7 +7,7 @@ import { endpoint, observeSocket, report } from '../monitoring/diagnostics'
 const route = () =>
   location.pathname.match(/^\/room\/([A-Z2-9]{6})\/?$/i)?.[1].toUpperCase() ||
   ''
-type Seat = { token: string; code: string; name: string }
+type Seat = { token: string; code: string }
 type Connection =
   | 'Connecting'
   | 'Connected'
@@ -24,10 +24,14 @@ function read(code?: string): Seat | null {
     if (
       seat &&
       seat.code === id &&
+      typeof id === 'string' &&
+      /^[A-Z2-9]{6}$/.test(id) &&
       typeof seat.token === 'string' &&
-      typeof seat.name === 'string'
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        seat.token,
+      )
     )
-      return seat
+      return { code: id, token: seat.token }
   } catch {
     report({ kind: 'storage_failure' })
   }
@@ -129,6 +133,19 @@ export function useGameSocket() {
           if (!active || generation !== id || !socket.connected) return
           observe(!!err, reply)
           reset()
+          if (
+            !err &&
+            (reply.reason === 'limited' || reply.reason === 'capacity')
+          ) {
+            setError(reply.error || 'Please try again shortly.')
+            if (action.type === 'resume') {
+              if (reply.reason === 'capacity')
+                return lobby(reply.error || 'Please try again shortly.', false)
+              status('Restoring game')
+              retry = window.setTimeout(() => send(action), 5000)
+            } else status('Connected')
+            return
+          }
           if (err || reply.reason === 'offline') {
             if (action.type === 'join' && reply?.reason === 'offline') {
               status('Connected')
@@ -170,7 +187,6 @@ export function useGameSocket() {
               seat = {
                 code: r.code,
                 token: reply.token,
-                name: r.players.find((p) => p.mark === reply.you)!.name,
               }
               setVolatile(!save(seat))
               setSaved(seat)
