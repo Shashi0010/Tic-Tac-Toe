@@ -1,7 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
-import release from '../../packages/shared/src/release.json'
+import release from '../../packages/shared/src/release.json' with { type: 'json' }
 
 const sha = process.env.VERCEL_GIT_COMMIT_SHA
 const metadata = {
@@ -11,13 +10,16 @@ const metadata = {
 }
 
 export default defineConfig({
+  build: { assetsInlineLimit: 0 },
   define:
     process.env.VERCEL_ENV === 'preview'
-      ? { 'import.meta.env.VITE_MONITORING_ENABLED': '"0"' }
+      ? {
+          'import.meta.env.VITE_MONITORING_ENABLED': '"0"',
+          'import.meta.env.VITE_PRODUCT_ANALYTICS_ENABLED': '"0"',
+        }
       : {},
   plugins: [
     react(),
-    tailwindcss(),
     {
       name: 'release-metadata',
       generateBundle() {
