@@ -91,12 +91,19 @@ export function observeSocket() {
         report({ kind: 'protocol_mismatch' })
     },
     connected() {
-      report({
-        kind: connected ? 'reconnect' : 'initial_connect',
-        ms: elapsed(started),
-      })
+      // A deliberate socket restart during navigation is not a network outage.
+      if (!connected || failing)
+        report({
+          kind: connected ? 'reconnect' : 'initial_connect',
+          ms: elapsed(started),
+        })
       connected = true
       failing = false
+    },
+    navigating() {
+      // Discard an interrupted attempt when leaving or restoring a cached page.
+      failing = false
+      started = performance.now()
     },
     interrupted(isError: boolean) {
       if (!failing) {

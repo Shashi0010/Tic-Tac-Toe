@@ -1,4 +1,44 @@
 import { test, expect } from '@playwright/test'
+
+test('reconnect timing excludes Back navigation and measures real transport loss', async ({
+  page,
+}) => {
+  const reports: { kind: string; ms?: number }[] = []
+  const reconnects = () => reports.filter((r) => r.kind === 'reconnect')
+  await page.route('**/diagnostics', (route) => {
+    reports.push(route.request().postDataJSON())
+    return route.fulfill({
+      status: 204,
+      headers: { 'access-control-allow-origin': '*' },
+    })
+  })
+  let breakTransport: (() => Promise<void>) | undefined
+  await page.routeWebSocket(/socket\.io/, (ws) => {
+    ws.connectToServer()
+    breakTransport = () => ws.close()
+  })
+  await page.clock.install()
+  await page.goto('/')
+  await page.getByLabel('Your name').fill('Host')
+  await page.getByRole('button', { name: 'Create game' }).click()
+  await expect(page.getByText('Waiting for your opponent')).toBeVisible()
+  await page.clock.fastForward(31000)
+  await page.goBack()
+  await page.getByRole('button', { name: /Resume game/ }).click()
+  await expect(page.getByText('Waiting for your opponent')).toBeVisible()
+  await expect.poll(() => reports.map((r) => r.kind)).toContain('restore_ok')
+  expect(reconnects()).toHaveLength(0)
+  expect(reports.filter((r) => r.kind === 'initial_connect')).toHaveLength(1)
+
+  if (!breakTransport) throw Error('No connected transport')
+  await breakTransport()
+  await expect.poll(() => reports.map((r) => r.kind)).toContain('disconnect')
+  await expect.poll(reconnects, { timeout: 10000 }).toHaveLength(1)
+  expect(reconnects()[0].ms).toBeGreaterThan(0)
+  expect(reconnects()[0].ms).toBeLessThan(10000)
+  await expect(page.getByText('Waiting for your opponent')).toBeVisible()
+})
+
 test('dashboard requires authorization and never places its token in the URL', async ({
   page,
 }) => {

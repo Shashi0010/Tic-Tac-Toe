@@ -209,6 +209,7 @@ export function useGameSocket() {
       status('Reconnecting')
     }
     function navigate() {
+      monitor.navigating()
       monitor.reset()
       reset()
       blocked = false

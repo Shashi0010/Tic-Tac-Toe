@@ -1,4 +1,4 @@
-# Production monitoring · Release 1.1.0
+# Production monitoring · Release 1.1.1
 
 The game runs without a monitoring account or a database. Health checks and release metadata are always available. Detailed metrics, client reports and external export have separate switches. No player profiles, session replay or product analytics are included.
 
@@ -57,7 +57,7 @@ Use HTTPS in production. Enter the dashboard secret only at the backend's own `/
 Read the start time before comparing counts. A process replacement clears all counters. The dashboard never polls automatically. It shows current rooms, paused rooms and sockets, counts since startup, the last 20 incidents, and p95 of the most recent 512 durations in each category. Sparse p95 measurements are not representative. The last 512 observations can span multiple days.
 
 - Server counts distinguish accepted actions from rejected actions. Invalid requests, full rooms and stale moves are ordinary validation outcomes. They do not by themselves produce exception alerts.
-- Browser timings cover initial connection, subsequent reconnection, room creation, joining, accepted moves, rematches and successful seat restoration. The initial connection time may include Render startup. It is not a confirmed cold-start measurement.
+- Browser timings cover initial connection, subsequent reconnection, room creation, joining, accepted moves, rematches and successful seat restoration. Since 1.1.1, reconnect timing runs from the first unexpected interruption through successful reconnection, including retries. Back, Forward and cached-page restores discard pending timers. Seat restoration is measured separately. The initial connection time may include Render startup. It is not a confirmed cold-start measurement.
 - A suspected stall requires an unacknowledged or unavailable move or rematch followed by a failed sync. Only one report is emitted per unresolved episode. An idle player never triggers it. A successful sync or restoration ends that episode.
 - A recovery warning requires at least 20 successful or technically failed restoration attempts in the current and preceding 14 minute buckets, with more than 10% failing. Expired rooms and busy seats are excluded. The warning clears when the rolling sample recovers. A persistent problem can generate one incident every ten minutes.
 - `seat_busy` covers another open tab. `restore_unavailable` includes expired rooms and invalid seats. `restore_failed` covers technical attempts. Retries count as attempts. Client reports are best effort and may be missing during outages or when a privacy preference blocks them.

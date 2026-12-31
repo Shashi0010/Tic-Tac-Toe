@@ -61,7 +61,7 @@ test('public probes are minimal, versioned, and never cached, even when monitori
     '/ready': { status: 'ready', socketServer: 'available' },
     '/version': {
       service: 'tic-tac-toe-server',
-      version: '1.1.0',
+      version: require('../package.json').version,
       protocolVersion: 2,
       commit: 'a'.repeat(40),
     },
@@ -136,7 +136,7 @@ test('release verification detects stale clients and checks real WebSocket proto
     res.end(
       JSON.stringify({
         service: 'tic-tac-toe-web',
-        version: '1.1.0',
+        version: require('../package.json').version,
         protocolVersion: 2,
         commit: 'a'.repeat(40),
       }),
