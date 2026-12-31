@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { attach, preference, signal } from '../analytics'
 import { io } from 'socket.io-client'
 import type { Action, Mark, Reply, Room } from '@tic-tac-toe/shared'
 
@@ -55,6 +56,7 @@ function path(code: string) {
 }
 
 export function useGameSocket() {
+  const [tracking, setTracking] = useState(() => !!preference())
   const [room, setRoom] = useState<Room | null>(null)
   const [you, setYou] = useState<Mark | null>(null)
   const [error, setError] = useState('')
@@ -76,6 +78,7 @@ export function useGameSocket() {
       transports: ['websocket'],
     })
     let seat = route() ? read(route()) : null
+    const detach = attach(socket, !!route() && !seat, setTracking)
     let generation = 0
     let busy = false
     let blocked = false
@@ -257,6 +260,7 @@ export function useGameSocket() {
     const timer = setInterval(sync, 30000)
     socket.connect()
     return () => {
+      detach()
       active = false
       controller.current = null
       clearInterval(timer)
@@ -278,14 +282,21 @@ export function useGameSocket() {
     pending,
     connection,
     volatile,
+    tracking,
     send: (a: Action) => {
+      if (a.type === 'leave') signal('leave_selected')
       const existing = a.type === 'join' ? read(a.code) : null
-      if (existing) controller.current?.resume(existing, false)
-      else controller.current?.send(a)
+      if (existing) {
+        signal('resume_selected')
+        controller.current?.resume(existing, false)
+      } else controller.current?.send(a)
     },
     resume: (takeover = false) => {
       const previous = takeover && invite ? read(invite) || saved : saved
-      if (previous) controller.current?.resume(previous, takeover)
+      if (previous) {
+        signal('resume_selected')
+        controller.current?.resume(previous, takeover)
+      }
     },
     home: () => controller.current?.home(),
   }

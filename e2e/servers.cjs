@@ -10,6 +10,7 @@ module.exports = async function setup() {
       MONITORING_ENABLED: '1',
       MONITORING_TOKEN: 'browser-tests-only-'.repeat(3),
       MONITORING_EXPORT: '0',
+      PRODUCT_ANALYTICS_ENABLED: '0',
       WEB_ORIGINS: 'http://127.0.0.1:5197',
       REDIS_URL: '',
     },
@@ -23,6 +24,7 @@ module.exports = async function setup() {
         throw Error('Game server failed to start')
       }),
     ])
+    process.env.VITE_PRODUCT_ANALYTICS_ENABLED = '1'
     process.env.VITE_MONITORING_ENABLED = '1'
     process.env.VITE_SERVER_URL =
       'http://127.0.0.1:' + String(message).match(/port (\d+)/)[1]

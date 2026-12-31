@@ -14,6 +14,8 @@ import {
   empty,
 } from './RoomManager'
 
+import { capture, PlayerEvents, RoomEvents } from './analytics'
+const product = capture ? new RoomEvents(capture) : undefined
 const origins = (
   process.env.WEB_ORIGINS ||
   'http://localhost:5173,http://127.0.0.1:5173,https://xomatch.vercel.app,https://tic-tac-toe-web-ybv5.vercel.app'
@@ -110,6 +112,7 @@ async function publish(m: Match, event: string) {
     metrics.record({ kind: 'state_inconsistent' })
   await persist(m)
   rooms.set(room.code, m)
+  product?.record(room, event)
   for (const id of Object.values(m.sockets)) io.to(id).emit('state', room)
   if (process.env.GAME_LOG === '1')
     console.info(
@@ -122,9 +125,10 @@ async function publish(m: Match, event: string) {
       }),
     )
 }
-async function close(m: Match) {
+async function close(m: Match, reason = 'expired') {
   await redis?.del(key(m.room.code))
   rooms.delete(m.room.code)
+  product?.record(m.room, reason)
   for (const id of Object.values(m.sockets)) {
     const socket = io.sockets.sockets.get(id)
     if (socket) {
@@ -199,7 +203,7 @@ async function processAction(
   const you = room.players.find((p) => m.sockets[p.mark] === socket.id)?.mark
   if (!you) return gone
   if (a.type === 'leave') {
-    await close(m)
+    await close(m, 'leave')
     return {}
   }
   if (disconnected(m)) await publish(m, 'disconnect')
@@ -232,6 +236,11 @@ setInterval(() => {
 }, 1000).unref()
 io.on('connection', (socket) => {
   socket.emit('protocol', serverVersion.protocolVersion)
+  const player = capture ? new PlayerEvents(capture) : undefined
+  if (player) {
+    socket.on('analytics_identity', (value) => player.identify(value))
+    socket.on('analytics_signal', (value) => player.signal(value))
+  }
   let pending = false
   socket.on('action', (payload: unknown, ack: (reply: Reply) => void) => {
     if (typeof ack !== 'function') return
@@ -241,21 +250,39 @@ io.on('connection', (socket) => {
       return ack({ error: 'Check the name or six-character room code.' })
     }
     const a = parsed.data
-    if (pending) return ack({ error: 'Still processing your last action.' })
+    const entry = a.type === 'create' || a.type === 'join' ? a.type : undefined
+    if (entry) player?.send('room_' + entry + '_attempted')
+    const respond = (reply: Reply) => {
+      if (entry) {
+        if (reply.error)
+          player?.send('room_' + entry + '_failed', {
+            reason: reply.reason || 'rejected',
+          })
+        else player?.send('player_room_entered', { method: entry })
+      }
+      if (a.type === 'resume')
+        player?.send(
+          reply.error ? 'player_recovery_failed' : 'player_recovered',
+          { reason: reply.reason || (reply.error ? 'rejected' : 'success') },
+        )
+      if (a.type === 'move' && !reply.error) player?.moved()
+      ack(reply)
+    }
+    if (pending) return respond({ error: 'Still processing your last action.' })
     const entering =
       a.type === 'create' || a.type === 'join' || a.type === 'resume'
     if (entering && socket.data.code)
-      return ack({ error: 'Already in a game.' })
+      return respond({ error: 'Already in a game.' })
     if (a.type === 'create' || a.type === 'join') {
       const ip = socket.handshake.address
       const limit = attempts.get(ip) ?? { until: Date.now() + 60000, count: 0 }
       attempts.set(ip, limit)
       if (++limit.count > 60)
-        return ack({ error: 'Too many attempts. Try again in a minute.' })
+        return respond({ error: 'Too many attempts. Try again in a minute.' })
     }
     const code =
       a.type === 'create' ? newCode() : 'code' in a ? a.code : socket.data.code
-    if (!code) return ack(gone)
+    if (!code) return respond(gone)
     pending = true
     serialize(code, async () => {
       try {
@@ -271,10 +298,10 @@ io.on('connection', (socket) => {
               time: Date.now(),
             }),
           )
-        ack(reply)
+        respond(reply)
       } catch {
         metrics.record({ kind: 'server_exception' })
-        ack(offline)
+        respond(offline)
       } finally {
         pending = false
         if (!socket.connected) cleanup(code)

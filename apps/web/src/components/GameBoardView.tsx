@@ -3,6 +3,7 @@ import { ArrowLeft, Copy, Link2, Share2, RotateCw } from 'lucide-react'
 import type { Mark, Room } from '@tic-tac-toe/shared'
 import type { Game } from '../hooks/useGameSocket'
 import { Mascots } from './Mascots'
+import { signal } from '../analytics'
 import { report } from '../monitoring/diagnostics'
 
 function Piece({ mark }: { mark: Mark }) {
@@ -36,6 +37,7 @@ function Invitation({ code, large }: { code: string; large: boolean }) {
   async function copy(value: string) {
     try {
       await navigator.clipboard.writeText(value)
+      signal(value === code ? 'invite_code_copied' : 'invite_link_copied')
       setNote(value === code ? 'Code copied' : 'Link copied')
     } catch {
       report({ kind: 'clipboard_failure' })
@@ -66,10 +68,13 @@ function Invitation({ code, large }: { code: string; large: boolean }) {
         <button
           className="link"
           onClick={() =>
-            navigator.share({ title: 'Tic Tac Toe', url: link }).catch((e) => {
-              if (e.name !== 'AbortError')
-                setNote('Sharing unavailable. Copy the link instead.')
-            })
+            navigator
+              .share({ title: 'Tic Tac Toe', url: link })
+              .then(() => signal('invite_shared'))
+              .catch((e) => {
+                if (e.name !== 'AbortError')
+                  setNote('Sharing unavailable. Copy the link instead.')
+              })
           }
         >
           <Share2 size={18} />

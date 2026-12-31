@@ -1,5 +1,7 @@
 # Tic Tac Toe
 
+Release 1.2.0 adds optional PostHog product analytics. See the [analytics guide](docs/product-analytics.md) for privacy choices, event definitions, export limits and dashboard queries.
+
 Release 1.1.0 adds health probes, a private in-memory monitoring dashboard and optional error reporting. See the [monitoring guide](docs/monitoring.md) for local review, privacy controls, alert setup and release verification. Monitoring requires no database.
 
 Play a friend across two browsers. Create a game, then share the six-character code or the invitation link. X goes first. Either player can start the next round after a win or draw. The scoreboard belongs to the room.
