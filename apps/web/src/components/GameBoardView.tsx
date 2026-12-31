@@ -3,6 +3,7 @@ import { ArrowLeft, Copy, Link2, Share2, RotateCw } from 'lucide-react'
 import type { Mark, Room } from '@tic-tac-toe/shared'
 import type { Game } from '../hooks/useGameSocket'
 import { Mascots } from './Mascots'
+import { report } from '../monitoring/diagnostics'
 
 function Piece({ mark }: { mark: Mark }) {
   return (
@@ -37,6 +38,7 @@ function Invitation({ code, large }: { code: string; large: boolean }) {
       await navigator.clipboard.writeText(value)
       setNote(value === code ? 'Code copied' : 'Link copied')
     } catch {
+      report({ kind: 'clipboard_failure' })
       setNote('Copy unavailable. Select the room code instead.')
     }
   }

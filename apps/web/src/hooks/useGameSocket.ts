@@ -2,11 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { io } from 'socket.io-client'
 import type { Action, Mark, Reply, Room } from '@tic-tac-toe/shared'
 
-const endpoint =
-  import.meta.env.VITE_SERVER_URL ||
-  (import.meta.env.PROD
-    ? 'https://tic-tac-toe-server-3dd0.onrender.com'
-    : 'http://localhost:3001')
+import { endpoint, observeSocket, report } from '../monitoring/diagnostics'
 const route = () =>
   location.pathname.match(/^\/room\/([A-Z2-9]{6})\/?$/i)?.[1].toUpperCase() ||
   ''
@@ -32,7 +28,7 @@ function read(code?: string): Seat | null {
     )
       return seat
   } catch {
-    /* Private browsing may disable persistent storage. */
+    report({ kind: 'storage_failure' })
   }
   return null
 }
@@ -42,6 +38,7 @@ function save(seat: Seat) {
     localStorage.setItem(last, seat.code)
     return true
   } catch {
+    report({ kind: 'storage_failure' })
     return false
   }
 }
@@ -73,6 +70,7 @@ export function useGameSocket() {
   } | null>(null)
 
   useEffect(() => {
+    const monitor = observeSocket()
     const socket = io(endpoint, {
       autoConnect: false,
       transports: ['websocket'],
@@ -90,6 +88,7 @@ export function useGameSocket() {
       setPending(false)
     }
     function update(next: Room) {
+      monitor.state(next)
       setRoom((old) =>
         old && old.code === next.code && old.revision > next.revision
           ? old
@@ -97,6 +96,7 @@ export function useGameSocket() {
       )
     }
     function lobby(message: string, remove: boolean) {
+      monitor.reset()
       reset()
       if (remove && seat) forget(seat.code)
       if (route()) history.replaceState(null, '', '/')
@@ -119,10 +119,12 @@ export function useGameSocket() {
       busy = true
       setPending(true)
       if (action.type !== 'sync') setError('')
+      const observe = monitor.begin(action)
       socket
         .timeout(6000)
         .emit('action', action, (err: Error | null, reply: Reply) => {
           if (!active || generation !== id || !socket.connected) return
+          observe(!!err, reply)
           reset()
           if (err || reply.reason === 'offline') {
             if (action.type === 'join' && reply?.reason === 'offline') {
@@ -192,6 +194,7 @@ export function useGameSocket() {
       })
     }
     function connect() {
+      monitor.connected()
       reset()
       if (blocked) {
         status('Open elsewhere')
@@ -200,11 +203,13 @@ export function useGameSocket() {
       if (seat) resume(seat)
       else status('Connected')
     }
-    function reconnect() {
+    function reconnect(isError: boolean) {
+      if (isError || socket.active) monitor.interrupted(isError)
       reset()
       status('Reconnecting')
     }
     function navigate() {
+      monitor.reset()
       reset()
       blocked = false
       socket.disconnect()
@@ -230,8 +235,9 @@ export function useGameSocket() {
       if (!document.hidden) sync()
     }
     socket.on('connect', connect)
-    socket.on('connect_error', reconnect)
-    socket.on('disconnect', reconnect)
+    socket.on('protocol', monitor.protocol)
+    socket.on('connect_error', () => reconnect(true))
+    socket.on('disconnect', () => reconnect(false))
     socket.on('state', (r: Room) => {
       if (r.code === seat?.code) update(r)
     })

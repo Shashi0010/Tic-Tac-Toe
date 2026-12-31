@@ -1,4 +1,7 @@
 import { z } from 'zod'
+export { default as release } from './release.json'
+export type { Diagnostic } from './diagnostics'
+export { DiagnosticSchema } from './diagnostics'
 export type Mark = 'X' | 'O'
 export type Result = Mark | 'draw'
 export type Player = { name: string; mark: Mark; online: boolean }

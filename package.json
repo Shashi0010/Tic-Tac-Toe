@@ -1,5 +1,6 @@
 {
   "name": "tic-tac-toe-monorepo",
+  "version": "1.1.0",
   "private": true,
   "workspaces": [
     "apps/*",
@@ -10,6 +11,7 @@
     "prettier": "^3.10.3"
   },
   "scripts": {
+    "check:release": "node scripts/check-release.cjs",
     "build": "npm run build -w apps/server && npm run build -w apps/web",
     "test": "npm run build -w apps/server && node --test tests/*.test.cjs",
     "test:e2e": "playwright test"

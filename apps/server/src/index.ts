@@ -1,4 +1,6 @@
 import { createServer } from 'node:http'
+import { routes } from './monitoring/http'
+import { Metrics, inconsistent, serverVersion } from './monitoring/metrics'
 import { Server, Socket } from 'socket.io'
 import { createClient } from 'redis'
 import { ActionSchema, Action, Reply, Mark } from '@tic-tac-toe/shared'
@@ -18,8 +20,23 @@ const origins = (
 )
   .split(',')
   .map((o) => o.trim())
-const http = createServer()
-const io = new Server(http, {
+const metrics = new Metrics()
+const http = createServer(
+  routes({
+    metrics,
+    origins,
+    ready: (): boolean =>
+      http.listening && io.engine !== undefined && (!redis || redis.isReady),
+    active: () => ({
+      rooms: rooms.size,
+      sockets: io.sockets.sockets.size,
+      paused: Array.from(rooms.values()).filter(
+        (m) => m.room.phase === 'paused',
+      ).length,
+    }),
+  }),
+)
+const io: Server = new Server(http, {
   cors: { origin: origins },
   allowRequest: (req, done) =>
     done(null, !req.headers.origin || origins.includes(req.headers.origin)),
@@ -28,7 +45,17 @@ const io = new Server(http, {
 const redis = process.env.REDIS_URL
   ? createClient({ url: process.env.REDIS_URL, disableOfflineQueue: true })
   : null
-redis?.on('error', () => console.error('Room storage unavailable'))
+redis?.on('error', () => {
+  metrics.record({ kind: 'storage_unavailable' })
+  console.error('Room storage unavailable')
+})
+if (metrics.enabled) {
+  setInterval(() => metrics.flush(), 60000).unref()
+  process.on('uncaughtExceptionMonitor', (_err, origin) => {
+    metrics.record({ kind: 'process_exception' })
+    console.error(JSON.stringify({ kind: 'process_exception', origin }))
+  })
+}
 const rooms = new Map<string, Match>()
 const key = (code: string) => 'ttt:v2:' + code
 const gone: Reply = {
@@ -44,9 +71,10 @@ const attempts = new Map<string, { until: number; count: number }>()
 // Serialize transitions per room, including persistence. One game server owns live sockets.
 const queues = new Map<string, Promise<void>>()
 function serialize(code: string, task: () => Promise<void>) {
-  const next = (queues.get(code) ?? Promise.resolve())
-    .then(task)
-    .catch(() => console.error('Room transition failed', code))
+  const next = (queues.get(code) ?? Promise.resolve()).then(task).catch(() => {
+    metrics.record({ kind: 'cleanup_exception' })
+    console.error('Room transition failed')
+  })
   queues.set(code, next)
   void next.then(() => {
     if (queues.get(code) === next) queues.delete(code)
@@ -78,6 +106,8 @@ async function persist(m: Match) {
 async function publish(m: Match, event: string) {
   const { room } = m
   room.revision++
+  if (metrics.enabled && inconsistent(room))
+    metrics.record({ kind: 'state_inconsistent' })
   await persist(m)
   rooms.set(room.code, m)
   for (const id of Object.values(m.sockets)) io.to(id).emit('state', room)
@@ -85,11 +115,9 @@ async function publish(m: Match, event: string) {
     console.info(
       JSON.stringify({
         event,
-        code: room.code,
         round: room.round,
         revision: room.revision,
         phase: room.phase,
-        result: room.result,
         time: Date.now(),
       }),
     )
@@ -124,6 +152,7 @@ async function processAction(
 ): Promise<Reply> {
   let m = await load(code)
   if (m?.room.expiresAt && m.room.expiresAt <= Date.now()) {
+    metrics.record({ kind: 'room_expired' })
     await close(m)
     return gone
   }
@@ -185,6 +214,7 @@ function cleanup(code: string, refresh = false) {
     const m = rooms.get(code)
     if (!m) return
     if (m.room.expiresAt && Date.now() >= m.room.expiresAt) {
+      metrics.record({ kind: 'room_expired' })
       await close(m)
       return
     }
@@ -201,12 +231,15 @@ setInterval(() => {
     if (Date.now() >= limit.until) attempts.delete(ip)
 }, 1000).unref()
 io.on('connection', (socket) => {
+  socket.emit('protocol', serverVersion.protocolVersion)
   let pending = false
   socket.on('action', (payload: unknown, ack: (reply: Reply) => void) => {
     if (typeof ack !== 'function') return
     const parsed = ActionSchema.safeParse(payload)
-    if (!parsed.success)
+    if (!parsed.success) {
+      metrics.record({ kind: 'validation_rejected' })
       return ack({ error: 'Check the name or six-character room code.' })
+    }
     const a = parsed.data
     if (pending) return ack({ error: 'Still processing your last action.' })
     const entering =
@@ -227,17 +260,20 @@ io.on('connection', (socket) => {
     serialize(code, async () => {
       try {
         const reply = await processAction(socket, code, a)
+        metrics.record({
+          kind: reply.error ? `${a.type}_rejected` : `${a.type}_ok`,
+        })
         if (reply.error && process.env.GAME_LOG === '1')
           console.info(
             JSON.stringify({
               event: a.type,
-              code,
-              error: reply.error,
+              outcome: 'rejected',
               time: Date.now(),
             }),
           )
         ack(reply)
       } catch {
+        metrics.record({ kind: 'server_exception' })
         ack(offline)
       } finally {
         pending = false
@@ -246,6 +282,7 @@ io.on('connection', (socket) => {
     })
   })
   socket.on('disconnect', () => {
+    metrics.record({ kind: 'socket_disconnect' })
     if (socket.data.code) cleanup(socket.data.code)
   })
 })
