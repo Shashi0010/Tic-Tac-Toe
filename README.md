@@ -1,5 +1,7 @@
 # Tic Tac Toe
 
+Release 1.3.0 adds action and connection limits, room capacity and waiting expiry, stricter validation, browser security headers and dependency checks. See the [security guide](docs/security.md), [incident response](docs/incident-response.md) and [release checklist](docs/release-checklist.md). No database is needed.
+
 Release 1.2.0 adds optional PostHog product analytics. See the [analytics guide](docs/product-analytics.md) for privacy choices, event definitions, export limits and dashboard queries.
 
 Release 1.1.0 adds health probes, a private in-memory monitoring dashboard and optional error reporting. See the [monitoring guide](docs/monitoring.md) for local review, privacy controls, alert setup and release verification. Monitoring requires no database.
@@ -31,16 +33,19 @@ In a second terminal run `npm run dev -w apps/web`. Open [the lobby](http://loca
 | Variable | Purpose |
 | --- | --- |
 | PORT | Game server port, default 3001 |
-| WEB_ORIGINS | Comma-separated browser origins. Defaults include localhost and 127.0.0.1 on port 5173 and the existing Vercel site |
+| WEB_ORIGINS | Comma-separated browser origins. Defaults to the Vercel sites on Render, localhost and 127.0.0.1 on port 5173 elsewhere |
 | VITE_SERVER_URL | Game server URL at frontend build time. Defaults to localhost in development and the existing Render endpoint in production |
 | REDIS_URL | Optional private Redis connection string for room recovery across game server restarts |
+| MAX_ROOMS | Maximum rooms per process, default 200 |
+| MAX_CONNECTIONS | Maximum game transports per process, default 600 |
+| WAITING_MS | Connected solo room lifetime, default 1800000 |
 | GRACE_MS | Single missing player grace period, default 600000 |
 | EMPTY_MS | Abandoned room lifetime, default 1800000 |
 | GAME_LOG | Set to 1 for transition and rejection logs without credentials |
 
 Use one game server process. Without Redis, the server holds rooms in memory and a process restart clears them. With Redis, it writes snapshots before broadcasting and refreshes their expiry while participants remain active. A replacement server restores the room on demand. The storage service must retain its data. Multiple concurrent game server instances would need coordinated writes and a shared Socket.IO adapter.
 
-This branch changes both ends of the socket protocol. Existing sessions from the old protocol cannot be imported. Coordinate any future release of the client and server. Build the server before running its start command. Configure the web root as `apps/web` so its Vercel rewrite serves direct room URLs.
+The game uses protocol version 2. Coordinate any future release of the client and server. Build the server before running its start command. Configure the web root as `apps/web` so its Vercel rewrite serves direct room URLs.
 
 ## Tests
 
@@ -51,4 +56,4 @@ npx playwright install chromium
 npm run test:e2e
 ```
 
-Set `TEST_REDIS_URL` to an isolated test instance to include the process replacement test. The socket tests use local ephemeral ports. The browser suite uses local port 5197 and a separate local server. Set `PW_CHANNEL=chrome` to use an installed Chrome browser. The GitHub workflow runs checks only.
+Set `TEST_REDIS_URL` to an isolated test instance to include the process replacement test. The socket tests use local ephemeral ports. The browser suite needs a current npm run build. It uses local ports 5197 and 5198 and a separate local server. Set `PW_CHANNEL=chrome` to use an installed Chrome browser. The GitHub workflow runs checks only.

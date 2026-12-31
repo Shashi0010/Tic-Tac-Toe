@@ -1,4 +1,6 @@
-# Production monitoring · Release 1.1.1
+# Production monitoring · Release 1.3.0
+
+See [security and resource limits](security.md) for the private capacity, memory, authorization and telemetry counters introduced after 1.1.1.
 
 The game runs without a monitoring account or a database. Health checks and release metadata are always available. Detailed metrics, client reports and external export have separate switches. No player profiles, session replay or product analytics are included.
 

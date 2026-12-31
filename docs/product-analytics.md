@@ -1,4 +1,6 @@
-# Product analytics · 1.2.0
+# Product analytics · 1.3.0
+
+The event schema continues from 1.2.0. Admission controls may reject requests before a product attempt is recorded. Inspect the [private counters](security.md) alongside conversion reports.
 
 Both switches default off. No migration or additional service is needed.
 
