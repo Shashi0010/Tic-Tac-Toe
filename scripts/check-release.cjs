@@ -78,7 +78,7 @@ async function verify(web, api, expected) {
 }
 module.exports = { verify }
 if (require.main === module) {
-  const web = 'https://tic-tac-toe-web-ybv5.vercel.app'
+  const web = 'https://xomatch.vercel.app'
   const api = 'https://tic-tac-toe-server-3dd0.onrender.com'
   const expected =
     process.env.EXPECTED_SHA ||

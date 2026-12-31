@@ -16,7 +16,7 @@ import {
 
 const origins = (
   process.env.WEB_ORIGINS ||
-  'http://localhost:5173,http://127.0.0.1:5173,https://tic-tac-toe-web-ybv5.vercel.app'
+  'http://localhost:5173,http://127.0.0.1:5173,https://xomatch.vercel.app,https://tic-tac-toe-web-ybv5.vercel.app'
 )
   .split(',')
   .map((o) => o.trim())
