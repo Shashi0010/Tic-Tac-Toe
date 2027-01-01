@@ -1,3 +1,4 @@
+import { ThemeSwitch } from './components/ThemeSwitch'
 import { Privacy } from './components/Privacy'
 import { ConnectionHelp } from './components/ConnectionHelp'
 import { useGameSocket } from './hooks/useGameSocket'
@@ -9,7 +10,15 @@ export default function App() {
   const { room, you, connection } = game
   const busy = connection === 'Open elsewhere'
   return (
-    <main className={room ? 'game' : 'lobby'}>
+    <main
+      className={
+        room && !busy
+          ? room.players.length === 2
+            ? 'game playing'
+            : 'game'
+          : 'lobby'
+      }
+    >
       {busy ? (
         <section className="panel center">
           <Mascots />
@@ -56,7 +65,10 @@ export default function App() {
       {(connection === 'Connecting' || connection === 'Reconnecting') && (
         <ConnectionHelp retry={game.retry} />
       )}
-      <Privacy tracking={game.tracking} />
+      <footer>
+        <Privacy tracking={game.tracking} />
+        <ThemeSwitch />
+      </footer>
     </main>
   )
 }

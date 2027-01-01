@@ -41,7 +41,7 @@ export function Privacy({ tracking }: { tracking: boolean }) {
         <p>
           This browser saves a room code and private key so you can return. We
           clean up keys after seven days of inactivity when you open the app.
-          Rooms may expire sooner.
+          Rooms may expire sooner. Your theme choice stays on this device.
         </p>
         <h3>Game statistics</h3>
         <p>

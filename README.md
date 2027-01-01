@@ -1,5 +1,7 @@
 # XO Match · Tic Tac Toe
 
+Release 1.5.0 adds a sun and moon switch, responsive landscape gameplay and short animations for turns, moves and results. The game follows the device theme until you choose one. The browser remembers that preference locally. Enable reduced motion in your device settings to skip the effects.
+
 Release 1.4.0 adds a Privacy panel, browser recovery key cleanup, slower connection guidance, a shared field for codes and invitation links, and a branded [link preview](apps/web/public/xo-match.png). The game still runs without a database.
 
 [Play online](https://xomatch.vercel.app/) · [Release checks](docs/release-checklist.md)

@@ -153,14 +153,16 @@ export function GameBoardView({
                 </span>
                 <strong>
                   {mark !== 'draw' && <Piece mark={mark} />}
-                  <span data-testid={'score-' + mark}>{r.scores[mark]}</span>
+                  <span key={r.scores[mark]} data-testid={'score-' + mark}>
+                    {r.scores[mark]}
+                  </span>
                 </strong>
               </div>
             ))}
           </section>
           <div className="caption" aria-live="polite">
             <span>Round {r.round}</span>
-            <strong>{message}</strong>
+            <strong key={message}>{message}</strong>
           </div>
           <section className="board" aria-label="Game board">
             {r.board.map((mark, i) => (
