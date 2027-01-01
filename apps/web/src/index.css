@@ -97,13 +97,13 @@ input {
   height: 52px;
   padding: 0 15px;
   border-radius: 12px;
-  border: 1.5px solid #c5cfc7;
+  border: 1.5px solid #77877e;
   background: white;
   font-size: 16px;
   font-weight: 650;
 }
 input::placeholder {
-  color: #6c7973;
+  color: #607169;
   font-weight: 550;
   letter-spacing: 0;
 }
@@ -381,10 +381,10 @@ nav .quiet {
   padding: 0;
 }
 .board button:nth-child(3n + 2) {
-  border-inline: 3px solid #d8dfd5;
+  border-inline: 3px solid #78897f;
 }
 .board button:nth-child(n + 4):nth-child(-n + 6) {
-  border-block: 3px solid #d8dfd5;
+  border-block: 3px solid #78897f;
 }
 .board .piece {
   width: 60%;
@@ -487,27 +487,65 @@ dialog h2 {
     animation: none;
   }
 }
-.privacy {
-  margin-top: 14px;
+.privacy-link {
   font-size: 14px;
   color: var(--muted);
+  margin-top: 4px;
 }
-.privacy summary,
-.privacy label {
-  cursor: pointer;
+.privacy-link:hover {
+  text-decoration: underline;
 }
-.privacy p {
-  margin: 10px 0;
+dialog.privacy {
+  width: min(92%, 480px);
+  max-height: 88svh;
+  text-align: left;
+  font-size: 15px;
+  overscroll-behavior: contain;
+}
+.privacy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.privacy h3 {
+  font-size: 17px;
+  margin: 18px 0 0;
 }
 .privacy label {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 8px;
+  gap: 10px;
+  cursor: pointer;
+  margin: 14px 0 0;
+  min-height: 44px;
 }
 .privacy input {
-  width: 18px;
-  height: 18px;
+  flex: none;
+  width: 20px;
+  height: 20px;
   margin: 0;
+  padding: 0;
   accent-color: var(--green);
+}
+.erase {
+  color: #a4321d;
+  margin-top: 8px;
+}
+.confirm-clear {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 8px;
+}
+.connection-help {
+  font-size: 15px;
+}
+.connection-help p:empty {
+  display: none;
+}
+.connection-help button {
+  margin-top: 10px;
+}
+.input-error {
+  font-size: 14px;
+  color: #9e351e;
 }

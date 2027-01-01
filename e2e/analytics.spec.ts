@@ -11,7 +11,7 @@ test('optional analytics are off by default, persist with permission and stop on
   await page.goto('/room/ABC234')
   await expect(page.getByText('Connected', { exact: true })).toBeVisible()
   expect(frames).toHaveLength(0)
-  await page.getByText('Analytics preferences').click()
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click()
   const toggle = page.getByRole('checkbox')
   await toggle.check()
   await expect.poll(() => frames.length).toBe(3)
@@ -22,7 +22,7 @@ test('optional analytics are off by default, persist with permission and stop on
   await page.reload()
   await expect.poll(() => frames.length).toBe(6)
   expect(frames[3]).toContain(id!)
-  await page.getByText('Analytics preferences').click()
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click()
   await toggle.uncheck()
   await expect.poll(() => frames.at(-1)).toContain('"analytics_identity",null')
   expect(
@@ -43,7 +43,8 @@ for (const flag of ['doNotTrack', 'globalPrivacyControl']) {
     )
     await page.goto('/')
     await expect(page.getByText('Connected', { exact: true })).toBeVisible()
-    await expect(page.getByText('Analytics preferences')).toHaveCount(0)
+    await page.getByRole('button', { name: 'Privacy', exact: true }).click()
+    await expect(page.getByRole('checkbox')).toHaveCount(0)
     expect(frames.join()).not.toContain('analytics_')
   })
 }

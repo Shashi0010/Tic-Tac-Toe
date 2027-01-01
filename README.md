@@ -1,4 +1,13 @@
-# Tic Tac Toe
+# XO Match · Tic Tac Toe
+
+Release 1.4.0 adds a Privacy panel, browser recovery key cleanup, slower connection guidance, a shared field for codes and invitation links, and a branded [link preview](apps/web/public/xo-match.png). The game still runs without a database.
+
+[Play online](https://xomatch.vercel.app/) · [Release checks](docs/release-checklist.md)
+
+<p align="center">
+  <img src="docs/screenshots/lobby.png" width="68%" alt="Desktop lobby with Create game and a field for a code or invitation link" />
+  <img src="docs/screenshots/mobile.png" width="20%" alt="Mobile game in round three with a live scoreboard" />
+</p>
 
 Release 1.3.0 adds action and connection limits, room capacity and waiting expiry, stricter validation, browser security headers and dependency checks. See the [security guide](docs/security.md), [incident response](docs/incident-response.md) and [release checklist](docs/release-checklist.md). No database is needed.
 
@@ -7,6 +16,14 @@ Release 1.2.0 adds optional PostHog product analytics. See the [analytics guide]
 Release 1.1.0 adds health probes, a private in-memory monitoring dashboard and optional error reporting. See the [monitoring guide](docs/monitoring.md) for local review, privacy controls, alert setup and release verification. Monitoring requires no database.
 
 Play a friend across two browsers. Create a game, then share the six-character code or the invitation link. X goes first. Either player can start the next round after a win or draw. The scoreboard belongs to the room.
+
+## Invitations and privacy
+
+Paste a six-character code or a full invitation from the current site, xomatch.vercel.app or the original tic-tac-toe-web-ybv5.vercel.app address. Only the code goes to the game server. Opening a link in another browser or on another domain does not transfer your private seat.
+
+If the connection takes four seconds the lobby explains the delay. After twenty seconds **Retry** asks the existing socket to connect again. Your form stays filled in.
+
+Open **Privacy** to review data use, change optional browser analytics when available, or clear this site's game recovery keys. Clearing keys leaves the current match running and keeps the analytics setting. Leaving or reloading afterwards can lose your seat. The game checks for stale keys on page load. It removes invalid keys and records older than seven days, strips legacy names and dates previously undated keys from their first migration. Active rooms refresh their saved timestamps. Room timeouts are independent of local cleanup.
 
 ## Run locally
 

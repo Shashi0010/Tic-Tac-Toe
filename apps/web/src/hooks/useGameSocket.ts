@@ -3,11 +3,12 @@ import { attach, preference, signal } from '../analytics'
 import { io } from 'socket.io-client'
 import type { Action, Mark, Reply, Room } from '@tic-tac-toe/shared'
 
-import { endpoint, observeSocket, report } from '../monitoring/diagnostics'
+import { endpoint, observeSocket } from '../monitoring/diagnostics'
+import { read, save, forget, type Seat } from '../seats'
+
 const route = () =>
   location.pathname.match(/^\/room\/([A-Z2-9]{6})\/?$/i)?.[1].toUpperCase() ||
   ''
-type Seat = { token: string; code: string }
 type Connection =
   | 'Connecting'
   | 'Connected'
@@ -15,46 +16,6 @@ type Connection =
   | 'Restoring game'
   | 'Syncing game'
   | 'Open elsewhere'
-const key = (code: string) => 'ttt-seat-' + code
-const last = 'ttt-last'
-function read(code?: string): Seat | null {
-  try {
-    const id = code || localStorage.getItem(last)
-    const seat = JSON.parse(localStorage.getItem(key(id || '')) || 'null')
-    if (
-      seat &&
-      seat.code === id &&
-      typeof id === 'string' &&
-      /^[A-Z2-9]{6}$/.test(id) &&
-      typeof seat.token === 'string' &&
-      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-        seat.token,
-      )
-    )
-      return { code: id, token: seat.token }
-  } catch {
-    report({ kind: 'storage_failure' })
-  }
-  return null
-}
-function save(seat: Seat) {
-  try {
-    localStorage.setItem(key(seat.code), JSON.stringify(seat))
-    localStorage.setItem(last, seat.code)
-    return true
-  } catch {
-    report({ kind: 'storage_failure' })
-    return false
-  }
-}
-function forget(code: string) {
-  try {
-    localStorage.removeItem(key(code))
-    if (localStorage.getItem(last) === code) localStorage.removeItem(last)
-  } catch {
-    /* The in-memory seat is cleared too. */
-  }
-}
 function path(code: string) {
   return code ? '/room/' + code : '/'
 }
@@ -72,6 +33,7 @@ export function useGameSocket() {
   const controller = useRef<{
     send: (a: Action) => void
     resume: (s: Seat, takeover: boolean) => void
+    retry: () => void
     home: () => void
   } | null>(null)
 
@@ -105,9 +67,9 @@ export function useGameSocket() {
     function lobby(message: string, remove: boolean) {
       monitor.reset()
       reset()
-      if (remove && seat) forget(seat.code)
+      if (remove && seat) forget(seat)
       if (route()) history.replaceState(null, '', '/')
-      setSaved(remove ? read() : seat || read())
+      setSaved(read())
       seat = null
       blocked = false
       setYou(null)
@@ -183,13 +145,21 @@ export function useGameSocket() {
           status('Connected')
           if (reply.room) {
             const r = reply.room
+            const hadSeat = !!seat
             if (reply.token && reply.you) {
               seat = {
                 code: r.code,
                 token: reply.token,
               }
-              setVolatile(!save(seat))
-              setSaved(seat)
+              const stored = save(
+                seat,
+                action.type === 'join' ||
+                  action.type === 'create' ||
+                  (action.type === 'sync' && !hadSeat),
+                action.type === 'resume',
+              )
+              setVolatile(!stored)
+              setSaved(stored ? seat : null)
               setYou(reply.you)
               if (route() !== r.code) history.pushState(null, '', path(r.code))
               setInvite(r.code)
@@ -236,7 +206,7 @@ export function useGameSocket() {
       const code = route()
       const previous = seat
       seat = code ? (previous?.code === code ? previous : read(code)) : null
-      setSaved(previous || read())
+      setSaved(read())
       setInvite(code)
       setRoom(null)
       setYou(null)
@@ -268,7 +238,27 @@ export function useGameSocket() {
       status('Open elsewhere')
       setError('This game moved to another tab.')
     })
-    controller.current = { send, resume, home: () => lobby('', false) }
+    function storageChanged(e: Event) {
+      if (
+        e instanceof StorageEvent &&
+        e.key &&
+        !e.key.startsWith('ttt-seat-') &&
+        e.key !== 'ttt-last'
+      )
+        return
+      setSaved(read())
+      if (seat) setVolatile(read(seat.code)?.token !== seat.token)
+    }
+    window.addEventListener('storage', storageChanged)
+    window.addEventListener('ttt-cleared', storageChanged)
+    controller.current = {
+      send,
+      resume,
+      retry: () => {
+        if (!socket.connected) socket.connect()
+      },
+      home: () => lobby('', false),
+    }
     window.addEventListener('popstate', navigate)
     window.addEventListener('pagehide', hide)
     window.addEventListener('pageshow', show)
@@ -277,6 +267,8 @@ export function useGameSocket() {
     socket.connect()
     return () => {
       detach()
+      window.removeEventListener('storage', storageChanged)
+      window.removeEventListener('ttt-cleared', storageChanged)
       active = false
       controller.current = null
       clearInterval(timer)
@@ -314,6 +306,7 @@ export function useGameSocket() {
         controller.current?.resume(previous, takeover)
       }
     },
+    retry: () => controller.current?.retry(),
     home: () => controller.current?.home(),
   }
 }

@@ -18,7 +18,9 @@ test('host refresh, 10 rounds, resume, Back and rejoin on mobile', async ({
   await expect(a.getByText('Waiting for your opponent')).toBeVisible()
   await b.goto('/')
   await b.getByLabel('Your name').fill('Bob')
-  await b.getByLabel('Room code', { exact: true }).fill(url.slice(-6))
+  await b
+    .getByLabel('Room code or invite link', { exact: true })
+    .fill(url.slice(-6))
   await b.getByRole('button', { name: 'Join game' }).click()
   for (let i = 1; i <= 10; i++) {
     await expect(a.getByText('Round ' + i, { exact: true })).toBeVisible()

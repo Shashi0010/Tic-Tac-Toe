@@ -1,11 +1,11 @@
-# Product analytics · 1.3.0
+# Product analytics · 1.4.0
 
 The event schema continues from 1.2.0. Admission controls may reject requests before a product attempt is recorded. Inspect the [private counters](security.md) alongside conversion reports.
 
 Both switches default off. No migration or additional service is needed.
 
 * Render uses PRODUCT_ANALYTICS_ENABLED=1, the existing POSTHOG_PROJECT_TOKEN and POSTHOG_REGION (us or eu). Export requires RENDER_SERVICE_ID and RENDER_GIT_BRANCH=master. Product collection is independent of MONITORING_EXPORT.
-* Vercel production uses VITE_PRODUCT_ANALYTICS_ENABLED=1 at build time to show Analytics preferences. Enable both together. The browser never receives the PostHog token. Disable server export first to stop all product events, then rebuild without the browser switch.
+* Vercel production uses VITE_PRODUCT_ANALYTICS_ENABLED=1 at build time to offer the optional browser analytics switch in Privacy. Enable both together. The browser never receives the PostHog token. Disable server export first to stop all product events, then rebuild without the browser switch.
 * Keep the PostHog project on the free plan with paid overage disabled. Check total project usage before enabling. One continuously running server allows 100 initial events plus 17 per minute, at most 758,980 over 31 days. Each restart resets credit. Monitoring, other projects and concurrent servers have separate usage. This is a traffic limit, not an account billing guarantee.
 * Export is best effort with a three-second timeout, 64 outstanding requests, no retries and no disk queue. Bursts and outages can lose events and bias conversion. Check Render warnings and PostHog event volume before interpreting drops. Timelines are discarded at close or process restart. No synthetic abandonment on restart.
 
