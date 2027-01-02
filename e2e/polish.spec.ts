@@ -36,13 +36,15 @@ test('normalizes codes, rejects lookalike URLs and joins with a link', async ({
   await field.evaluate((el, url) => {
     const clipboardData = new DataTransfer()
     clipboardData.setData('text/plain', url)
-    el.dispatchEvent(
-      new ClipboardEvent('paste', {
-        clipboardData,
-        bubbles: true,
-        cancelable: true,
-      }),
-    )
+    const init = {
+      clipboardData,
+      // Firefox reads synthetic paste content from dataType and data.
+      dataType: 'text/plain',
+      data: url,
+      bubbles: true,
+      cancelable: true,
+    }
+    el.dispatchEvent(new ClipboardEvent('paste', init))
   }, page.url())
   await expect(field).toHaveValue(page.url().slice(-6))
   await field.press('Enter')
